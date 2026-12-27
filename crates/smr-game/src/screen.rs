@@ -1,0 +1,317 @@
+//! The window, the screen it is on and the graphics card, for the options.
+
+#[cfg(target_os = "macos")]
+use macroquad::miniquad::native::apple::frameworks::*;
+use macroquad::miniquad::{gl, window};
+
+/// The most samples a dot can have, for [`card_number`].
+pub const MAX_SAMPLES: u32 = 0x8D57;
+/// How many it has where one draws now.
+pub const SAMPLES: u32 = 0x80A9;
+
+/// Size of the whole screen, in what windows are measured in: dots, on a Mac points.
+pub fn size() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetSystemMetrics(which: i32) -> i32;
+        }
+        // SAFETY: asks for two numbers
+        let [w, h] = [0, 1].map(|k| unsafe { GetSystemMetrics(k) } as u32);
+        (w, h)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGMainDisplayID() -> u32;
+            fn CGDisplayPixelsWide(display: u32) -> usize;
+            fn CGDisplayPixelsHigh(display: u32) -> usize;
+        }
+        // SAFETY: asks for two numbers of the display there always is
+        unsafe {
+            let display = CGMainDisplayID();
+            (CGDisplayPixelsWide(display) as u32, CGDisplayPixelsHigh(display) as u32)
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    (3840, 2160)
+}
+
+/// Size of the window's inside.
+pub fn window_size() -> (u32, u32) {
+    let (w, h) = window::screen_size();
+    let k = if cfg!(target_os = "macos") { window::dpi_scale() } else { 1.0 };
+    ((w / k).round() as u32, (h / k).round() as u32)
+}
+
+pub fn set_window_size((w, h): (u32, u32)) {
+    // a Mac counts the title in
+    window::set_window_size(w, h + if cfg!(target_os = "macos") { 28 } else { 0 });
+}
+
+/// The window with an inside that big, even beyond the edges of the screen, where Windows would stop it:
+/// for pictures to set beside the original's (`--size`).
+pub fn stretch((w, h): (u32, u32)) {
+    #[cfg(windows)]
+    {
+        #[link(name = "opengl32")]
+        unsafe extern "system" {
+            fn wglGetCurrentDC() -> isize;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn WindowFromDC(dc: isize) -> isize;
+            fn GetWindowRect(window: isize, edges: *mut [i32; 4]) -> i32;
+            fn SetWindowPos(window: isize, after: isize, x: i32, y: i32, w: i32, h: i32, how: u32) -> i32;
+        }
+        const NOMOVE_NOZORDER_NOSENDCHANGING: u32 = 0x2 | 0x4 | 0x400;
+        let (mut all, mut inside) = ([0; 4], [0; 4]);
+        // SAFETY: render thread; the program's own window
+        unsafe {
+            let window = WindowFromDC(wglGetCurrentDC());
+            if GetWindowRect(window, &mut all) != 0 && GetClientRect(window, &mut inside) != 0 {
+                let rim = [all[2] - all[0] - inside[2], all[3] - all[1] - inside[3]];
+                SetWindowPos(window, 0, 0, 0, w as i32 + rim[0], h as i32 + rim[1], NOMOVE_NOZORDER_NOSENDCHANGING);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    set_window_size((w, h));
+}
+
+/// What the program prints goes to the console it was started from, if any: Windows does not see to
+/// that for a program with a window.
+#[cfg(windows)]
+pub fn use_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const PARENT: u32 = u32::MAX;
+    // SAFETY: changes nothing when the parent has no console
+    unsafe { AttachConsole(PARENT) };
+}
+
+/// The program's own window.
+#[cfg(windows)]
+pub fn window() -> isize {
+    // SAFETY: asks for this thread's own window
+    unsafe { GetActiveWindow() }
+}
+
+/// Nothing can be dropped on the window: miniquad reads what is dropped as a file, and a folder
+/// ends the program.
+pub fn take_no_drops() {
+    #[cfg(windows)]
+    {
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn DragAcceptFiles(window: isize, accept: i32);
+        }
+        #[link(name = "opengl32")]
+        unsafe extern "system" {
+            fn wglGetCurrentDC() -> isize;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn WindowFromDC(dc: isize) -> isize;
+        }
+        // SAFETY: render thread; the program's own window
+        unsafe { DragAcceptFiles(WindowFromDC(wglGetCurrentDC()), 0) };
+    }
+}
+
+/// The program's window is the one in front (elsewhere than on Windows and a Mac it always is).
+pub fn in_front() -> bool {
+    #[cfg(windows)]
+    // SAFETY: asks for this thread's own window
+    return unsafe { GetActiveWindow() != 0 };
+    #[cfg(target_os = "macos")]
+    // SAFETY: the thread of the window
+    unsafe {
+        let app: ObjcId = msg_send![class!(NSApplication), sharedApplication];
+        let active: BOOL = msg_send![app, isActive];
+        active != NO
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    true
+}
+
+/// Out of the task bar or the Dock, with the window in front; `false`: it was not there.
+pub fn restore() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "opengl32")]
+        unsafe extern "system" {
+            fn wglGetCurrentDC() -> isize;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn WindowFromDC(dc: isize) -> isize;
+            fn IsIconic(window: isize) -> i32;
+            fn ShowWindow(window: isize, how: i32) -> i32;
+        }
+        const RESTORE: i32 = 9;
+        // SAFETY: render thread; the program's own window
+        unsafe {
+            let window = WindowFromDC(wglGetCurrentDC());
+            let small = IsIconic(window) != 0;
+            if small {
+                ShowWindow(window, RESTORE);
+            }
+            small
+        }
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: the thread of the window
+    unsafe {
+        let app: ObjcId = msg_send![class!(NSApplication), sharedApplication];
+        let windows: ObjcId = msg_send![app, windows];
+        let window: ObjcId = msg_send![windows, firstObject];
+        let small: BOOL = msg_send![window, isMiniaturized];
+        if small != NO {
+            let () = msg_send![window, deminiaturize: window];
+        }
+        small != NO
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    false
+}
+
+/// Where the pointer is in the window, right and down, and how large the window's inside is. It may
+/// be outside; nothing while the window is not in front.
+pub fn pointer() -> Option<([f32; 2], [f32; 2])> {
+    if crate::monkey::on() {
+        return crate::monkey::pointer();
+    }
+    #[cfg(windows)]
+    {
+        let (_, at, size) = place()?;
+        Some((at.map(|v| v as f32), size.map(|v| v as f32)))
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: the thread of the window
+    unsafe {
+        let app: ObjcId = msg_send![class!(NSApplication), sharedApplication];
+        let window: ObjcId = msg_send![app, keyWindow];
+        if window.is_null() || !in_front() {
+            return None;
+        }
+        // in points from the bottom left; the title is above the window's inside
+        let at: NSPoint = msg_send![window, mouseLocationOutsideOfEventStream];
+        let (w, h) = window_size();
+        Some(([at.x as f32, h as f32 - at.y as f32], [w as f32, h as f32]))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Some((macroquad::input::mouse_position().into(), [window::screen_size().0, window::screen_size().1]))
+}
+
+/// The edges of the window the pointer is at or past, right and down: -1, 0 or 1 each
+/// (in a window the map scrolls on while the pointer is outside).
+pub fn edges() -> [f32; 2] {
+    let Some((at, size)) = pointer() else { return [0.0; 2] };
+    [0, 1].map(|k| {
+        if at[k] < 1.0 {
+            -1.0
+        } else if at[k] >= size[k] - 1.0 {
+            1.0
+        } else {
+            0.0
+        }
+    })
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetActiveWindow() -> isize;
+    fn GetCursorPos(at: *mut [i32; 2]) -> i32;
+    fn SetCursorPos(x: i32, y: i32) -> i32;
+    fn ScreenToClient(window: isize, at: *mut [i32; 2]) -> i32;
+    fn ClientToScreen(window: isize, at: *mut [i32; 2]) -> i32;
+    fn GetClientRect(window: isize, edges: *mut [i32; 4]) -> i32;
+}
+
+/// The window, the pointer in it and the size of its inside, in dots.
+#[cfg(windows)]
+fn place() -> Option<(isize, [i32; 2], [i32; 2])> {
+    let (mut at, mut edges) = ([0; 2], [0; 4]);
+    // SAFETY: writes two and four numbers
+    unsafe {
+        let window = GetActiveWindow();
+        let known =
+            window != 0 && GetCursorPos(&mut at) != 0 && ScreenToClient(window, &mut at) != 0 && GetClientRect(window, &mut edges) != 0;
+        (known && edges[2] > 1 && edges[3] > 1).then_some((window, at, [edges[2], edges[3]]))
+    }
+}
+
+/// In full screen the pointer does not go on to another screen.
+pub fn hold_pointer() {
+    #[cfg(windows)]
+    if FULL.get()
+        && let Some((window, at, size)) = place()
+    {
+        let mut to = [0, 1].map(|k: usize| at[k].clamp(0, size[k] - 1));
+        if to != at {
+            // SAFETY: moves the pointer into the program's own window
+            unsafe {
+                ClientToScreen(window, &mut to);
+                SetCursorPos(to[0], to[1]);
+            }
+        }
+    }
+}
+
+thread_local!(static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Full screen, or a window that big, when it is not so already.
+pub fn fill(full: bool, window: (u32, u32)) {
+    if FULL.replace(full) != full {
+        window::set_fullscreen(full);
+        // on Windows it would keep the size of the screen
+        if cfg!(windows) && !full {
+            set_window_size(window);
+        }
+    }
+}
+
+/// One of the card's numbers.
+pub fn card_number(which: u32) -> i32 {
+    let mut n = 0;
+    // SAFETY: render thread; writes one number
+    unsafe { gl::glGetIntegerv(which, &mut n) };
+    n
+}
+
+/// The graphics card and the version of its driver.
+pub fn card() -> (String, String) {
+    const GL_RENDERER: u32 = 0x1F01;
+    let read = |what| {
+        // SAFETY: render thread; the driver's own string, which stays
+        let s = unsafe { gl::glGetString(what) };
+        if s.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(s.cast()) }.to_string_lossy().into_owned() }
+    };
+    (read(GL_RENDERER), driver(&read(gl::GL_VERSION)))
+}
+
+/// The driver's own number, the last in what it says of its OpenGL.
+fn driver(version: &str) -> String {
+    version.split_whitespace().rfind(|w| w.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(version).into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn drivers_tell_their_version_last() {
+        for (all, own) in [
+            ("3.3.0 - Build 27.20.100.8681", "27.20.100.8681"),
+            ("3.3.0 NVIDIA 551.23", "551.23"),
+            ("4.1 Metal - 88", "88"),
+            ("4.6.0 Compatibility Profile Context 24.1.1.240110", "24.1.1.240110"),
+        ] {
+            assert_eq!(super::driver(all), own);
+        }
+    }
+}

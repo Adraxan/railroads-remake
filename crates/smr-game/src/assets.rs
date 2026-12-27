@@ -1,0 +1,182 @@
+//! Game file lookup by name across loose `Assets\` files and the FPK archives.
+
+use anyhow::{Context, Result};
+use smr_assets::FpkArchive;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+enum Source {
+    Loose(PathBuf),
+    Packed(usize, usize),
+}
+
+pub struct Assets {
+    archives: Vec<FpkArchive>,
+    /// lowercase base name -> where to read it (loose files win over archives)
+    index: HashMap<String, Source>,
+}
+
+fn base_name(name: &str) -> String {
+    name.rsplit(['\\', '/']).next().unwrap_or(name).to_lowercase()
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+impl Assets {
+    pub fn open(install: &Path) -> Result<Self> {
+        let mut archives = Vec::new();
+        let mut index = HashMap::new();
+        // the strongest folder first: its loose files, then its archives (of updates the newest)
+        for root in crate::files::Folder::new(install, "Assets").all() {
+            let mut files = Vec::new();
+            walk(root, &mut files);
+            files.sort();
+            let packed = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fpk"));
+            let (mut packs, loose): (Vec<_>, Vec<_>) = files.into_iter().partition(packed);
+            packs.sort_by_key(|p| (!base_name(&p.to_string_lossy()).starts_with("update"), std::cmp::Reverse(p.clone())));
+            let mut own = HashMap::new();
+            for p in loose {
+                own.insert(base_name(&p.to_string_lossy()), Source::Loose(p));
+            }
+            for p in packs {
+                let a = FpkArchive::open(&p)?;
+                for (k, e) in a.entries.iter().enumerate() {
+                    own.entry(base_name(&e.name)).or_insert(Source::Packed(archives.len(), k));
+                }
+                archives.push(a);
+            }
+            own.into_iter().for_each(|(name, from)| {
+                index.entry(name).or_insert(from);
+            });
+        }
+        Ok(Self { archives, index })
+    }
+
+    /// NIF named by a KFM; tries `name.kfm` and then `name_v1.kfm` (car KFMs are versioned).
+    pub fn kfm_nif(&self, kfm: &str) -> Option<String> {
+        let stem = kfm.strip_suffix(".kfm").or_else(|| kfm.strip_suffix(".Kfm")).or_else(|| kfm.strip_suffix(".KFM")).unwrap_or(kfm);
+        [kfm.to_string(), format!("{stem}_v1.kfm")]
+            .iter()
+            .find_map(|n| self.read(n).ok().and_then(|b| kfm_model(&b)))
+            .filter(|n| self.contains(n))
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.index.contains_key(&base_name(name))
+    }
+
+    pub fn read(&self, name: &str) -> Result<Vec<u8>> {
+        match self.index.get(&base_name(name)).with_context(|| format!("asset {name} not found"))? {
+            Source::Loose(p) => Ok(std::fs::read(p)?),
+            Source::Packed(a, k) => self.archives[*a].read_entry(*k),
+        }
+    }
+
+    /// All indexed names ending with `ext` (lowercase, e.g. ".nif").
+    pub fn names_with(&self, ext: &str) -> Vec<&str> {
+        let mut v: Vec<&str> = self.index.keys().filter(|k| k.ends_with(ext)).map(String::as_str).collect();
+        v.sort();
+        v
+    }
+}
+
+/// NIF file referenced by a KFM (the string after the header).
+pub fn kfm_model(kfm: &[u8]) -> Option<String> {
+    let header_end = kfm.iter().position(|&b| b == b'\n')? + 1;
+    let mut at = header_end + 1; // u8 flag
+    let len = u32::from_le_bytes(kfm.get(at..at + 4)?.try_into().ok()?) as usize;
+    at += 4;
+    Some(String::from_utf8_lossy(kfm.get(at..at + len)?).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::install_dir;
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn finds_grasshopper_model() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let a = Assets::open(&install).unwrap();
+        let kfm = a.read("0_4_0_Grasshopper.kfm").unwrap();
+        let nif = kfm_model(&kfm).unwrap();
+        eprintln!("grasshopper nif: {nif}");
+        assert!(a.contains(&nif), "{nif}");
+    }
+}
+
+#[cfg(test)]
+mod car_model_check {
+    use super::*;
+    use crate::world::{World, install_dir};
+
+    /// Germany gives beer the cask wagon only in its own list.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn every_good_has_a_wagon() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        for (folder, _) in crate::world::scenarios(&install) {
+            let w = World::load_scenario(&install, &folder).unwrap();
+            for (g, good) in w.goods.iter().enumerate() {
+                assert!(w.car_types.iter().any(|c| c.good == g), "{folder}: no wagon for {}", good.name);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn every_car_type_has_a_model() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let a = Assets::open(&install).unwrap();
+        let w = World::load_us_east(&install).unwrap();
+        for c in &w.car_types {
+            assert!(a.kfm_nif(&c.kfm).is_some(), "{} ({})", c.name, c.kfm);
+        }
+    }
+}
+
+#[cfg(test)]
+mod engine_model_check {
+    use super::*;
+    use crate::world::{World, install_dir};
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn scenario_engines_have_models_and_wheel_layers() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let a = Assets::open(&install).unwrap();
+        let w = World::load_us_east(&install).unwrap();
+        for e in &w.engines {
+            let nif = a.kfm_nif(&e.kfm);
+            let stem = e.kfm.trim_end_matches(".kfm").trim_end_matches(".KFM").to_lowercase();
+            let kfs: Vec<&str> = a.names_with(".kf").into_iter().filter(|n| n.to_lowercase().starts_with(&stem)).collect();
+            eprintln!("{} {} {:?} tender {:?} -> {nif:?} {kfs:?}", e.name, e.year, e.kfm, e.tender);
+            assert!(nif.is_some(), "{}", e.name);
+        }
+    }
+}

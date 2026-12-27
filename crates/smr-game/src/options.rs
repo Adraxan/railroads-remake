@@ -1,0 +1,873 @@
+//! The options screen (`Options Menu`; sections, titles and help lines from the original). Only
+//! settings this game has: Game (auto save, everyone's floating text, metric), Controls
+//! (scroll speeds), Graphics (window and how much is drawn how well), Sound (mute and volumes),
+//! Alerts and Keyboard. Stored as JSON next to the saves; the original keeps them under the keys
+//! AutosaveEnabled, MasterVolume, …
+
+use crate::droplist::{self, DropList};
+use crate::field::{self, Sel};
+use crate::pace::get_time;
+use crate::{enter_pressed, focus, held, hold, is_key_pressed, is_mouse_button_pressed, keys_struck, mouse_position};
+use crate::{screen, tips, ui};
+use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
+use smr_game::keys::{self, Chord};
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    /// Whose defaults the file began with: 0 ours, 1 the original's.
+    #[serde(default)]
+    defaults: u8,
+    /// Name in the Hall of Fame; at first the computer's, as in the original.
+    pub player_name: String,
+    pub auto_save: bool,
+    pub all_floats: bool,
+    pub metric: bool,
+    pub mouse_scroll: f32,
+    pub key_scroll: f32,
+    pub full_screen: bool,
+    /// Straight to the main menu (the original's SkipOpeningMovies, which only its Settings.ini has).
+    pub skip_opening: bool,
+    /// Since 1.1 (SkipEraIntro, CopyConsists, CloudsDisabled).
+    pub skip_era: bool,
+    pub copy_consists: bool,
+    pub no_clouds: bool,
+    /// Whether water mirrors what stands by it (EnableReflections, which only the original's
+    /// Settings.ini has).
+    pub reflections: bool,
+    /// Size of the window when it opens, and how many samples make a dot of it (0: one).
+    pub window: (u32, u32),
+    pub samples: i32,
+    /// Texture, Shadow and Shader Quality from 0 to 2, Tree Density from 0 to 3.
+    pub textures: u8,
+    pub shadows: u8,
+    pub shaders: u8,
+    pub trees: u8,
+    pub mute: bool,
+    pub master: f32,
+    pub sfx: f32,
+    pub music: f32,
+    pub interface: f32,
+    pub ambience: f32,
+    /// Windows that open by themselves: new train, newspaper, fastest train, objective, auctions.
+    pub alerts: [bool; 5],
+    /// Last choices of the Scenario Setup screen (the original's LastScenarioName, LastDifficulty,
+    /// LastRoutingDifficulty, LastNumAIPlayers).
+    pub last_scenario: String,
+    pub last_difficulty: usize,
+    pub last_routing: usize,
+    pub last_ai: usize,
+    /// Numbers of the eras (LastStartYearIndex, LastEndYearIndex).
+    pub last_start: usize,
+    pub last_end: usize,
+    pub last_land: bool,
+    pub last_cities: bool,
+}
+
+/// As the original starts: it scrolls 500 a second by keys and by the edge, and every
+/// volume is full. What it draws how well goes by the card (`RRT_DriverSettings.xml`), and these
+/// are its choices for those with pixel shaders 3.0; only the edges it leaves as they are.
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            defaults: 1,
+            player_name: "Player".into(),
+            auto_save: true,
+            all_floats: false,
+            metric: false,
+            mouse_scroll: 1.0 / 3.0,
+            key_scroll: 1.0 / 7.0,
+            full_screen: false,
+            skip_opening: false,
+            skip_era: false,
+            copy_consists: true,
+            no_clouds: false,
+            reflections: true,
+            window: (1280, 900),
+            samples: 4,
+            textures: 2,
+            shadows: 2,
+            shaders: 1,
+            trees: 3,
+            mute: false,
+            master: 1.0,
+            sfx: 1.0,
+            music: 1.0,
+            interface: 1.0,
+            ambience: 1.0,
+            alerts: [true; 5],
+            last_scenario: String::new(),
+            last_difficulty: 1,
+            last_routing: 1,
+            last_ai: 0,
+            last_start: 0,
+            last_end: 0,
+            last_land: false,
+            last_cities: false,
+        }
+    }
+}
+
+/// Seconds between auto saves and how many files they go to in turn (`AutosaveInterval (in
+/// minutes)` 1, `MaxAutosaves` 5).
+pub const AUTOSAVE_SECONDS: f64 = 60.0;
+pub const AUTOSAVES: usize = 5;
+
+impl Options {
+    fn path() -> std::path::PathBuf {
+        crate::save_dir().join("options.json")
+    }
+
+    pub fn load() -> Self {
+        let mut o = std::fs::read(Self::path()).ok().and_then(|b| Self::read(&b)).unwrap_or_default();
+        // `--graphics A,B,C,D,E,F`: another Shader, Shadow and Texture Quality, Tree Density,
+        // number of samples, and whether water mirrors (checks)
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(list) = args.iter().position(|a| a == "--graphics").and_then(|i| args.get(i + 1)) {
+            let n: Vec<u8> = list.split(',').filter_map(|n| n.parse().ok()).collect();
+            for (to, from) in [&mut o.shaders, &mut o.shadows, &mut o.textures, &mut o.trees].into_iter().zip(&n) {
+                *to = *from;
+            }
+            o.samples = n.get(4).map_or(o.samples, |&n| n.into());
+            o.reflections = n.get(5).map_or(o.reflections, |&n| n > 0);
+        }
+        o
+    }
+
+    /// What a file from before the original's defaults has at ours becomes the original's.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let mut o: Self = serde_json::from_slice(bytes).ok()?;
+        if o.defaults == 0 {
+            let new = Self::default();
+            for (v, ours, now) in [
+                (&mut o.mouse_scroll, 0.5, new.mouse_scroll),
+                (&mut o.key_scroll, 0.5, new.key_scroll),
+                (&mut o.sfx, 0.8, new.sfx),
+                (&mut o.music, 0.5, new.music),
+                (&mut o.interface, 0.8, new.interface),
+                (&mut o.ambience, 0.8, new.ambience),
+            ] {
+                if *v == ours {
+                    *v = now;
+                }
+            }
+            o.defaults = new.defaults;
+        }
+        Some(o)
+    }
+
+    /// As the screen opens: notes how large the window is now and gives what Cancel goes back to.
+    pub fn open(&mut self) -> Self {
+        if !self.full_screen {
+            self.window = screen::window_size();
+        }
+        self.clone()
+    }
+
+    /// Back to `was`, the window with it.
+    pub fn restore(&mut self, was: Self) {
+        if !was.full_screen && !self.full_screen && was.window != self.window {
+            screen::set_window_size(was.window);
+        }
+        *self = was;
+    }
+
+    pub fn save(&self) {
+        let p = Self::path();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Ok(b) = serde_json::to_vec_pretty(self) {
+            let _ = std::fs::write(p, b);
+        }
+    }
+
+    /// Scroll speeds in units a second, slider 0..1.
+    pub fn key_speed(v: f32) -> f32 {
+        250.0 + v * 1750.0
+    }
+
+    pub fn mouse_speed(v: f32) -> f32 {
+        250.0 + v * 750.0
+    }
+
+    /// Gains of effects, music, interface and ambience after master and mute.
+    pub fn gains(&self) -> [f32; 4] {
+        let m = self.master();
+        [self.sfx, self.music, self.interface, self.ambience].map(|k| m * k)
+    }
+
+    /// Loudness of all of it, and of films.
+    pub fn master(&self) -> f32 {
+        if self.mute { 0.0 } else { self.master }
+    }
+}
+
+/// Places in [`Options::alerts`]; newspapers, records and objectives go by `events::Paper`.
+pub const NEW_TRAIN: usize = 0;
+pub const AUCTIONS: usize = 4;
+
+/// The alert groups: the original's Recommended is new and fastest trains only.
+const GROUPS: [(&str, Option<[bool; 5]>); 4] =
+    [("All", Some([true; 5])), ("Recommended", Some([true, false, true, false, false])), ("Custom", None), ("None", Some([false; 5]))];
+
+enum Row {
+    Check(&'static str, &'static str, fn(&mut Options) -> &mut bool),
+    Slider(&'static str, &'static str, fn(&mut Options) -> &mut f32),
+    Text(&'static str, &'static str, fn(&mut Options) -> &mut String),
+    /// One of a list: what there is, which of them it is, and taking another.
+    Choice(&'static str, &'static str, fn(&Options) -> Vec<String>, fn(&Options) -> usize, fn(&mut Options, usize)),
+}
+
+fn names(all: &[&str]) -> Vec<String> {
+    all.iter().map(|s| s.to_string()).collect()
+}
+
+const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
+
+/// Sizes for the window: those of common screens that are no larger than this one, from the
+/// original's least on, and what it has now.
+fn sizes(o: &Options) -> Vec<(u32, u32)> {
+    const ALL: [(u32, u32); 15] = [
+        (1024, 768),
+        (1152, 864),
+        (1280, 720),
+        (1280, 800),
+        (1280, 960),
+        (1280, 1024),
+        (1366, 768),
+        (1440, 900),
+        (1600, 900),
+        (1600, 1200),
+        (1680, 1050),
+        (1920, 1080),
+        (1920, 1200),
+        (2560, 1440),
+        (3840, 2160),
+    ];
+    let screen = screen::size();
+    // the game takes the whole screen as it is
+    if o.full_screen {
+        return vec![screen];
+    }
+    let mut all: Vec<_> = ALL.into_iter().filter(|s| s.0 <= screen.0 && s.1 <= screen.1).chain([screen::window_size()]).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// Samples a dot may have on this card.
+fn samples() -> Vec<i32> {
+    let most = screen::card_number(screen::MAX_SAMPLES);
+    [0, 2, 4, 8].into_iter().filter(|&n| n <= most).collect()
+}
+
+thread_local! {
+    static UI: std::cell::Cell<State> = const { std::cell::Cell::new(State { tab: 0, typing: None, sel: Sel::new(0, 0), action: 0, hot: false, at_key: false, at: None, list: DropList::SHUT, ask: Ask::Nothing }) };
+}
+
+/// The open screen: its section, the text row typed in and what is selected of it, the action chosen, whether its new key is
+/// waited for, the row whose drop-down box has the keys with its list, and the question over it all.
+#[derive(Clone, Copy)]
+struct State {
+    tab: usize,
+    typing: Option<usize>,
+    sel: Sel,
+    action: usize,
+    hot: bool,
+    /// The keys go to the Hotkey line.
+    at_key: bool,
+    at: Option<usize>,
+    list: DropList,
+    ask: Ask,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Nothing,
+    /// The key is another action's.
+    Key(Chord),
+    Reset,
+    WasReset,
+    /// Keep the window's new size? Else, and after ten seconds, it gets this one back.
+    Size((u32, u32), f64),
+    Restart,
+}
+
+impl Ask {
+    /// The question and its buttons; one of them alone when it is only to be read.
+    fn text(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Ask::Nothing => ("", &["OK"]),
+            Ask::Key(_) => ("This key is mapped to another action. Do you want to change it?", &["Yes", "No"]),
+            Ask::Reset => ("Are you certain you want to reset all values to their defaults?", &["Yes", "No"]),
+            Ask::WasReset => ("Game options have been reset to their default values.", &["OK"]),
+            Ask::Size(..) => ("Keep this resolution?", &["Yes", "No"]),
+            Ask::Restart => ("You must restart the game for this change to take effect.", &["OK"]),
+        }
+    }
+
+    fn window(self) -> ui::Popup {
+        let (text, buttons) = self.text();
+        // each question is a window of its own
+        ui::Popup::new(text, buttons, false).moved(text, Vec2::from(mouse_position()))
+    }
+}
+
+/// Longest player name (for it).
+const NAME_LEN: usize = 20;
+
+type Section = (&'static str, &'static [Row]);
+
+const SECTIONS: [Section; 6] = [
+    (
+        "Game",
+        &[
+            Row::Text("Player Name", "Your personal name.", |o| &mut o.player_name),
+            Row::Check("Auto Save", "If selected, the game will automatically save every few minutes.", |o| &mut o.auto_save),
+            Row::Check(
+                "Skip Era Introduction",
+                "If selected, the era introduction that appears at the beginning of single player scenarios will not be displayed.",
+                |o| &mut o.skip_era,
+            ),
+            Row::Check("Use Metric System", "If selected, units of measure and distance will be displayed using the metric system.", |o| {
+                &mut o.metric
+            }),
+            Row::Check(
+                "Copy Consist Changes to Following Stops",
+                "If selected, cars added or removed from a consist will be reflected in subsequent stops in the route.",
+                |o| &mut o.copy_consists,
+            ),
+            // gone in 1.1
+            Row::Check(
+                "Show All Players Floating Text",
+                "If selected, you will see information about other player's shipments and expenses on your screen.",
+                |o| &mut o.all_floats,
+            ),
+        ],
+    ),
+    (
+        "Controls",
+        &[
+            Row::Slider("Mouse Scroll Speed", "Controls the speed with which the mouse scrolls the map.", |o| &mut o.mouse_scroll),
+            Row::Slider("Keyboard Scroll Speed", "Controls the speed with which the cursor keys scroll the map.", |o| &mut o.key_scroll),
+        ],
+    ),
+    (
+        "Graphics",
+        &[
+            Row::Check(
+                "Full Screen",
+                "If selected, the game will run in full-screen mode.  Changes to this setting will take place immediately.",
+                |o| &mut o.full_screen,
+            ),
+            Row::Choice(
+                "Screen Resolution",
+                "Determines the screen resolution.  Changes to this setting will take place immediately.",
+                |o| sizes(o).iter().map(|s| format!("{} x {}", s.0, s.1)).collect(),
+                |o| sizes(o).iter().position(|s| *s == screen::window_size()).unwrap_or(0),
+                |o, k| {
+                    let new = sizes(o)[k];
+                    let old = screen::window_size();
+                    if !o.full_screen && new != old {
+                        o.window = new;
+                        screen::set_window_size(new);
+                        ask(Ask::Size(old, get_time() + 10.0));
+                    }
+                },
+            ),
+            Row::Choice(
+                "Anti-Aliasing",
+                "Determines the level of antialiasing (smoothing) applied to the screen.",
+                |_| samples().iter().map(|&n| if n == 0 { "None".into() } else { format!("{n} x") }).collect(),
+                |o| samples().iter().rposition(|&n| n <= o.samples).unwrap_or(0),
+                |o, k| {
+                    let new = samples()[k];
+                    if new != o.samples {
+                        o.samples = new;
+                        ask(Ask::Restart);
+                    }
+                },
+            ),
+            Row::Choice(
+                "Texture Quality",
+                "Controls the quality of textures.",
+                |_| names(&QUALITY),
+                |o| o.textures.into(),
+                |o, k| o.textures = k as u8,
+            ),
+            Row::Check(
+                "Disable Clouds",
+                "If selected, the clouds will not be displayed when the game world is zoomed out.  Changes to this setting will take place immediately.",
+                |o| &mut o.no_clouds,
+            ),
+            Row::Choice(
+                "Tree Density",
+                "Changes the tree density of the world. Changes to this setting will take place immediately.",
+                |_| names(&["Off", "Low", "Medium", "High"]),
+                |o| o.trees.into(),
+                |o, k| o.trees = k as u8,
+            ),
+            Row::Choice(
+                "Shadow Quality",
+                "Controls the quality of the shadows cast by buildings and trains.",
+                |_| names(&["Off", "Low", "High"]),
+                |o| o.shadows.into(),
+                |o, k| o.shadows = k as u8,
+            ),
+            Row::Choice(
+                "Shader Quality",
+                "Shaders make visuals better, at the cost of speed.",
+                |_| names(&QUALITY),
+                |o| o.shaders.into(),
+                |o, k| o.shaders = k as u8,
+            ),
+        ],
+    ),
+    (
+        "Sound",
+        &[
+            Row::Check("Mute All Audio", "Mutes all game audio.", |o| &mut o.mute),
+            Row::Slider("Master Sound Volume", "Controls the master volume of all game audio.", |o| &mut o.master),
+            Row::Slider("SFX Sound Volume", "Controls the volume of game sound effects.", |o| &mut o.sfx),
+            Row::Slider("Music Volume", "Controls the volume of game music.", |o| &mut o.music),
+            Row::Slider("Ambience Volume", "Controls the volume of game ambience.", |o| &mut o.ambience),
+            Row::Slider("Interface Volume", "Controls the volume of interface sounds.", |o| &mut o.interface),
+        ],
+    ),
+    (
+        "Alerts",
+        &[
+            Row::Choice(
+                "Groups",
+                "Sets the alerts to a given specific group.",
+                |_| names(&GROUPS.map(|g| g.0)),
+                |o| GROUPS.iter().position(|g| g.1 == Some(o.alerts)).unwrap_or(2),
+                |o, k| o.alerts = GROUPS[k].1.unwrap_or(o.alerts),
+            ),
+            Row::Check("New Train", "If selected, game will announce the invention of new trains.", |o| &mut o.alerts[NEW_TRAIN]),
+            Row::Check("Newspaper Events", "If selected, game will show newspaper articles.", |o| &mut o.alerts[1]),
+            Row::Check("Fastest Train", "If selected, game will show alerts for the fastest train.", |o| &mut o.alerts[2]),
+            Row::Check("Scenario Objective", "If selected, game will show alerts for each objective.", |o| &mut o.alerts[3]),
+            Row::Check("Auctions", "If selected, game will show alerts for each auction.", |o| &mut o.alerts[AUCTIONS]),
+        ],
+    ),
+    // its rows are the commands of the key map
+    ("Keyboard", &[]),
+];
+const KEYBOARD: usize = SECTIONS.len() - 1;
+
+/// Is the section open where keys are pressed to be a command's?
+pub fn on_keys() -> bool {
+    UI.get().tab == KEYBOARD
+}
+
+/// Put a question over the screen.
+fn ask(ask: Ask) {
+    UI.set(State { ask, ..UI.get() });
+}
+
+fn rows() -> &'static [Row] {
+    SECTIONS[UI.get().tab].1
+}
+
+/// The window, 800x600 in the middle.
+fn frame() -> Rect {
+    hold::moved(TITLE, ui::centred(800.0, 600.0))
+}
+
+const TITLE: &str = "Options Menu";
+const TAB_H: f32 = 27.0;
+
+fn tab_rect(k: usize) -> Rect {
+    let c = ui::inside(frame());
+    let wide = |k: usize| said(SECTIONS[k].0) + 25.0;
+    Rect::new(c.x + (0..k).map(wide).sum::<f32>(), c.y, wide(k), TAB_H)
+}
+
+/// Where the section stands: under the tabs, over the line and the buttons.
+fn page() -> Rect {
+    let c = ui::inside(frame());
+    Rect::new(c.x, c.y + TAB_H - 3.0, c.w, c.h - TAB_H + 3.0 - 36.0)
+}
+
+/// Room a line of text takes.
+fn said(s: &str) -> f32 {
+    ui::said(s, 14.0, ui::Face::Bold) + 2.0
+}
+
+/// Heights of a line of text, a check box or slider, and a list (`GFC_Control_…_Size_Default`).
+const LINE: f32 = 18.0;
+const BOX: f32 = 30.0;
+const LIST: f32 = 31.0;
+
+/// Where row `i` of the open section stands: its name (none for a check box, which carries it) and
+/// what is clicked. The gaps are the original's, and the room left over goes where its rows and columns send it: a third to
+/// this one of the page's three columns, there in equal parts to what may grow.
+fn place(i: usize) -> (Option<Vec2>, Rect) {
+    let p = page();
+    let (x0, y0, room) = (p.x + 8.0, p.y + 8.0, p.w - 16.0);
+    let more = |wide: f32| ((room - wide) / 3.0).max(0.0);
+    let at = |x: f32, y: f32| vec2((x0 + x).round(), y0 + y);
+    let of = |x: f32, y: f32, w: f32, h: f32| Rect::new((x0 + x).round(), y0 + y, w.round(), h);
+    let slider = |x: f32, y: f32, w: f32| (Some(at(x + 20.0, y)), of(x, y + LINE, w, BOX));
+    let check = |x: f32, y: f32, w: f32| (None, of(x, y, w, BOX));
+    let list = |x: f32, y: f32, w: f32| (Some(at(x, y)), of(x + 3.0, y + LINE + 3.0, w - 6.0, ui::COMBO));
+    let k = i as f32;
+    match SECTIONS[UI.get().tab].0 {
+        "Game" => {
+            let name = said("Player Name");
+            let more = more(420.0 + name);
+            if i == 0 {
+                (Some(at(100.0, 77.0)), of(100.0 + name + more * 0.5, 70.0, 320.0, field::HEIGHT))
+            } else {
+                check(150.0, 70.0 + field::HEIGHT + 20.0 + (k - 1.0) * (BOX + 20.0), 270.0 + name + more)
+            }
+        }
+        "Controls" => slider(130.0, 130.0 + k * (LINE + BOX + 100.0), 500.0 + more(630.0)),
+        "Graphics" => {
+            let wide = 300.0 + more(700.0) * 0.5;
+            let step = LINE + LIST + 20.0;
+            // two columns alike: a check box over three lists
+            let (x, y) = (if i < 4 { 50.0 } else { 100.0 + wide }, 100.0 + 2.0 * LINE + 20.0);
+            match i % 4 {
+                0 => check(x, y, wide),
+                n => list(x, y + BOX + 20.0 + (n as f32 - 1.0) * step, wide),
+            }
+        }
+        "Sound" => {
+            let wide = 300.0 + more(680.0) * 0.5;
+            let step = LINE + BOX + 50.0;
+            match i {
+                0 => check(30.0, 70.0, wide),
+                1..3 => slider(30.0, 70.0 + BOX + 50.0 + (k - 1.0) * step, wide),
+                _ => slider(80.0 + wide, 70.0 + (k - 3.0) * step, wide),
+            }
+        }
+        _ => {
+            let wide = said("Scenario Objective") + 34.0;
+            let wide = wide + more(150.0 + wide);
+            if i == 0 { list(150.0, 80.0, wide) } else { check(150.0, 80.0 + LINE + LIST + 20.0 + (k - 1.0) * (BOX + 20.0), wide) }
+        }
+    }
+}
+
+/// The list of actions and the box with the key of the chosen one.
+fn action_rects() -> (Rect, Rect) {
+    let p = page();
+    // a list is as wide as its longest line and the button, a line to type in 76 px at least
+    let (list, key) = (keys::COMMANDS.iter().map(|c| said(c.1)).fold(0.0, f32::max) + 56.0, 76.0);
+    let more = ((p.w - 16.0 - 75.0 - list - key) / 6.0).max(0.0).floor();
+    let (x, y) = (p.x + 8.0 + 75.0, p.y + 8.0 + 80.0 + LINE);
+    (Rect::new(x + 3.0, y + 3.0, list + more - 6.0, ui::COMBO), Rect::new(x + list + more, y, key + more, field::HEIGHT))
+}
+
+/// The drop-down boxes of the open section by its rows: where each stands, how many rows its list
+/// has and which is chosen.
+fn boxes(o: &Options) -> Vec<Option<(Rect, usize, usize)>> {
+    if UI.get().tab == KEYBOARD {
+        return vec![Some((action_rects().0, keys::COMMANDS.len(), UI.get().action))];
+    }
+    let one = |(i, row): (usize, &Row)| {
+        if let Row::Choice(_, _, all, which, _) = row { Some((place(i).1, all(o).len(), which(o))) } else { None }
+    };
+    rows().iter().enumerate().map(one).collect()
+}
+
+fn slider_track(r: Rect) -> Rect {
+    Rect::new(r.x + 9.0, r.y, r.w - 18.0, r.h)
+}
+
+/// Bottom buttons: Reset All, OK, Cancel, each at the start of a third of the window.
+fn button_rect(k: usize) -> Rect {
+    let c = ui::inside(frame());
+    let wide = BUTTONS.map(ui::push_width);
+    let more = (c.w - wide.iter().sum::<f32>()) / 3.0;
+    let x = c.x + wide[..k].iter().map(|w| w + more).sum::<f32>();
+    Rect::new(x.round() + 3.0, c.y + c.h - 21.0, wide[k] - 6.0, 18.0)
+}
+
+const BUTTONS: [&str; 3] = ["Reset All", "OK", "Cancel"];
+
+/// What a frame of the open screen asks for.
+pub enum Outcome {
+    Stay,
+    /// Close; `true` keeps the edits.
+    Close(bool),
+}
+
+/// Input for the open options screen (`opts` edited in place).
+pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
+    let mut ui = UI.get();
+    let click = is_mouse_button_pressed(MouseButton::Left);
+    let enter = enter_pressed();
+    let escape = is_key_pressed(KeyCode::Escape);
+    if ui.ask != Ask::Nothing {
+        let hit = click.then(|| ui.ask.window().buttons.iter().position(|b| b.contains(mouse))).flatten();
+        let agreed = enter || hit == Some(0);
+        let late = matches!(ui.ask, Ask::Size(_, until) if get_time() > until);
+        if agreed || escape || late || hit.is_some() {
+            let ask = std::mem::replace(&mut ui.ask, Ask::Nothing);
+            match ask {
+                Ask::Size(old, _) if !agreed => {
+                    opts.window = old;
+                    screen::set_window_size(old);
+                }
+                Ask::Key(k) if agreed => keys::assign(ui.action, k),
+                Ask::Reset if agreed => {
+                    opts.restore(Options::default());
+                    keys::reset();
+                    ui.ask = Ask::WasReset;
+                }
+                _ => {}
+            }
+            UI.set(ui);
+        }
+        return Outcome::Stay;
+    }
+    hold::drag(TITLE, frame(), mouse);
+    let boxes = boxes(opts);
+    let was_down = ui.at.and_then(|i| boxes[i]).is_some_and(|(r, all, _)| ui.list.holds(r, all, mouse));
+    if !was_down
+        && let Some((i, f)) = rows().iter().enumerate().find_map(|(i, r)| if let Row::Text(_, _, f) = r { Some((i, f)) } else { None })
+    {
+        let (name, r) = (f(opts), place(i).1);
+        if focus::on(r) != (ui.typing == Some(i)) {
+            // what was typed before does not count
+            field::forget();
+            ui.typing = focus::on(r).then_some(i);
+        }
+        let on = ui.typing == Some(i);
+        if on {
+            field::typed(name, &mut ui.sel, NAME_LEN);
+        }
+        if field::picked(r, name, &mut ui.sel, on, NAME_LEN) {
+            focus::to(r);
+        }
+        UI.set(ui);
+        if on && enter {
+            focus::none();
+            UI.set(State { typing: None, ..ui });
+            return Outcome::Stay;
+        }
+    }
+    let escape = escape && !field::escaped();
+    let at_key = ui.tab == KEYBOARD && focus::on(action_rects().1);
+    if at_key != ui.at_key {
+        // the key that led there is not the one it waits for
+        (ui.at_key, ui.hot) = (at_key, at_key);
+        UI.set(ui);
+    } else if ui.hot {
+        if escape {
+            UI.set(State { hot: false, ..ui });
+            return Outcome::Stay;
+        }
+        // Ctrl, Shift and Alt alone have no name here
+        if let Some(key) = keys_struck().into_iter().find(|&k| k != KeyCode::Unknown && keys::name(k).is_some()) {
+            let new = Chord { key, held: held() };
+            if keys::taken(ui.action, new).is_some() {
+                ui.ask = Ask::Key(new);
+            } else {
+                keys::assign(ui.action, new);
+            }
+            UI.set(State { hot: false, ..ui });
+            return Outcome::Stay;
+        }
+    }
+    if !was_down {
+        ui.at = droplist::held(&boxes.iter().map(|b| b.map_or(Rect::default(), |b| b.0)).collect::<Vec<_>>());
+    }
+    ui.list.focus = ui.at.is_some();
+    let chosen = ui.at.zip(ui.at.and_then(|i| boxes[i])).and_then(|(i, (r, all, now))| Some((i, ui.list.update(r, all, now, mouse)?)));
+    UI.set(ui);
+    if let Some((i, k)) = chosen {
+        if let Some(Row::Choice(.., take)) = rows().get(i) {
+            take(opts, k);
+        } else {
+            UI.set(State { action: k, ..ui });
+        }
+    }
+    if was_down {
+        return Outcome::Stay;
+    }
+    if escape {
+        UI.set(State { typing: None, hot: false, at: None, ..ui });
+        keys::restore();
+        return Outcome::Close(false);
+    }
+    for (i, row) in rows().iter().enumerate() {
+        if let Row::Slider(_, _, f) = row {
+            let r = place(i).1;
+            *f(opts) = hold::slide(r, slider_track(r), *f(opts), mouse);
+        }
+    }
+    if !click {
+        return Outcome::Stay;
+    }
+    ui.hot = false;
+    UI.set(ui);
+    if let Some(tab) = (0..SECTIONS.len()).find(|&k| tab_rect(k).contains(mouse)) {
+        // the list that was open belongs to the section left behind
+        UI.set(State { tab, at: None, ..ui });
+        return Outcome::Stay;
+    }
+    match (0..BUTTONS.len()).find(|&k| button_rect(k).contains(mouse)) {
+        Some(0) => {
+            UI.set(State { ask: Ask::Reset, ..ui });
+            return Outcome::Stay;
+        }
+        Some(1) => {
+            keys::save();
+            return Outcome::Close(true);
+        }
+        Some(_) => {
+            keys::restore();
+            return Outcome::Close(false);
+        }
+        None => {}
+    }
+    if ui.tab == KEYBOARD {
+        UI.set(State { hot: action_rects().1.contains(mouse), ..ui });
+    }
+    if let Some((_, row)) = rows().iter().enumerate().find(|(i, _)| place(*i).1.contains(mouse)) {
+        match row {
+            Row::Check(_, _, f) => {
+                let v = f(opts);
+                *v = !*v;
+            }
+            Row::Slider(..) | Row::Text(..) | Row::Choice(..) => {}
+        }
+    }
+    Outcome::Stay
+}
+
+/// `--options-tab N`: the section a picture shows, and `--options-list N` the list let down.
+pub fn show_tab(o: &Options, tab: usize, open: Option<usize>) {
+    UI.set(State { tab: tab.min(KEYBOARD), at: open, ..UI.get() });
+    let mut ui = UI.get();
+    if let Some((r, all, now)) = open.and_then(|i| boxes(o).get(i).copied().flatten()) {
+        ui.list.let_down(r, all, now, Vec2::NEG_ONE);
+        UI.set(ui);
+    }
+}
+
+/// A line of text whose top is `at`.
+fn label(s: &str, at: Vec2) {
+    ui::bright(s, at.x, at.y + 12.0);
+}
+
+/// How the box of row `i` in `r` stands.
+fn combo_state(i: usize, r: Rect, mouse: Vec2) -> ui::Combo {
+    let ui = UI.get();
+    if ui.at == Some(i) { ui.list.state(r, mouse) } else { DropList::SHUT.state(r, if ui.list.is_down() { Vec2::NEG_ONE } else { mouse }) }
+}
+
+/// The list let down from the box of row `i` in `r`, if it is.
+fn draw_list(tex: &mut ui::UiTex, i: usize, r: Rect, labels: &[&str], mouse: Vec2) {
+    let mut ui = UI.get();
+    if ui.at == Some(i) {
+        ui.list.draw(tex, r, labels, mouse);
+        UI.set(ui);
+    }
+}
+
+fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
+    let mut ui = UI.get();
+    let (list, key) = action_rects();
+    label("Action", vec2(list.x - 3.0, key.y - LINE));
+    label("Hotkey", vec2(key.x, key.y - LINE));
+    let (_, about, id, ctrl, _) = keys::COMMANDS[ui.action];
+    // while Ctrl, Shift or Alt is held for the new one, that much of it
+    let name =
+        if ui.hot && held() != [false; 3] { keys::shown(Chord { key: KeyCode::Unknown, held: held() }) } else { keys::label(id, ctrl) };
+    ui.sel.go_to_end(&name);
+    field::draw(tex, key, &name, &mut ui.sel, ui.hot);
+    if ui.hot {
+        focus::busy();
+    }
+    UI.set(ui);
+    ui::combo(tex, list, about, combo_state(0, list, mouse));
+    if ui.list.is_down() {
+        draw_list(tex, 0, list, &keys::COMMANDS.each_ref().map(|c| c.1), mouse);
+        return;
+    }
+    tips::over(list, mouse, tips::says("Select a keyboard action."));
+    tips::over(key, mouse, tips::says("Hold down the keys you want to map to that action."));
+}
+
+pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
+    ui::window(frame(), TITLE);
+    let c = ui::inside(frame());
+    if let Some(t) = tex.tga("separator_h.tga") {
+        let line = Rect::new(c.x, c.y + c.h - 36.0, c.w, 2.0);
+        ui::nine(&t, Rect::new(0.0, 0.0, t.width(), t.height()), line, [48.0, 0.0, 48.0, 0.0], ui::Fill::Stretch, WHITE);
+    }
+    let ui = UI.get();
+    ui::tab_page(tex, page());
+    for (k, (name, _)) in SECTIONS.iter().enumerate() {
+        ui::tab(tex, tab_rect(k), name, k == ui.tab, mouse);
+    }
+    let mut o = opts.clone();
+    if SECTIONS[ui.tab].0 == "Graphics" {
+        let (card, driver) = screen::card();
+        let at = vec2(page().x + 158.0, page().y + 108.0);
+        label(&format!("Graphics Card Type: {card}"), at);
+        label(&format!("Driver Version: {driver}"), at + vec2(0.0, LINE));
+    }
+    for (i, row) in rows().iter().enumerate() {
+        let (name, r) = place(i);
+        let (Row::Check(t, d, _) | Row::Slider(t, d, _) | Row::Text(t, d, _) | Row::Choice(t, d, ..)) = row;
+        if !ui.list.is_down() {
+            tips::over(r, mouse, tips::says(d));
+        }
+        if let Some(at) = name {
+            label(t, at);
+        }
+        match row {
+            Row::Check(_, _, get) => ui::check(tex, r, t, *get(&mut o), mouse),
+            Row::Slider(_, _, get) => ui::slider(tex, r, slider_track(r), *get(&mut o), mouse),
+            Row::Text(_, _, get) => {
+                let mut ui = UI.get();
+                field::draw(tex, r, get(&mut o), &mut ui.sel, ui.typing == Some(i));
+                UI.set(ui);
+            }
+            Row::Choice(_, _, all, which, _) => {
+                ui::combo(tex, r, all(&o).get(which(&o)).map_or("", String::as_str), combo_state(i, r, mouse));
+            }
+        }
+    }
+    let own = if ui.tab == KEYBOARD { <[Rect; 2]>::from(action_rects()) } else { Default::default() };
+    // (their turn is before the buttons')
+    own.into_iter().for_each(|r| _ = focus::add(r, focus::LINE));
+    for (k, t) in BUTTONS.iter().enumerate() {
+        ui::button(button_rect(k), t, mouse);
+    }
+    if ui.tab == KEYBOARD {
+        draw_keyboard(tex, mouse);
+    }
+    // the list let down hangs over the rest
+    if let Some(i) = ui.at
+        && let Some(Row::Choice(_, _, all, ..)) = rows().get(i)
+    {
+        draw_list(tex, i, place(i).1, &all(&o).iter().map(String::as_str).collect::<Vec<_>>(), mouse);
+    }
+    if ui.ask != Ask::Nothing {
+        tips::none();
+        ui.ask.window().draw(if matches!(ui.ask, Ask::Key(_)) { "KeyMap" } else { "Options" }, ui.ask.text().1, mouse);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Options;
+
+    #[test]
+    fn our_old_defaults_become_those_of_the_original() {
+        let read = |text: &str| Options::read(text.as_bytes()).unwrap();
+        let o = read(r#"{"sfx":0.8,"music":0.3,"key_scroll":0.5}"#);
+        assert_eq!((o.sfx, o.music, o.key_scroll, o.defaults), (1.0, 0.3, 1.0 / 7.0, 1));
+        // chosen since
+        assert_eq!(read(r#"{"key_scroll":0.5,"defaults":1}"#).key_scroll, 0.5);
+    }
+}

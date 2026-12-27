@@ -1,0 +1,25 @@
+# Settings of https://github.com/crate-ci/typos, which checks the spelling of every change.
+[files]
+extend-exclude = [
+  "vendor/",
+  "crates/smr-nif/nif.xml",
+  "crates/smr-nif/NIFXML-LICENSE.txt",
+  "LICENSE",
+  "THIRD-PARTY-NOTICES.txt",
+  "Cargo.lock",
+]
+
+[default.extend-words]
+# spellings of the original's files, and short names in the code
+hilight = "hilight"
+thm = "thm"
+loca = "loca"
+sav = "sav"
+fram = "fram"
+ths = "ths"
+nd = "nd"
+iy = "iy"
+lod = "lod"
+unparented = "unparented"
+# the tests of the translations
+februar = "februar"

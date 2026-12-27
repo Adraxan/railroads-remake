@@ -1,0 +1,21 @@
+[package]
+name = "smr-game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+default-run = "smr-game"
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+anyhow.workspace = true
+macroquad = { version = "=0.4.16", default-features = false, features = ["audio"] }
+smr-assets = { path = "../smr-assets" }
+smr-nif = { path = "../smr-nif" }
+smr-animation = { path = "../smr-animation" }
+smr-data = { path = "../smr-data" }
+smr-map = { path = "../smr-map" }
+smr-sim = { path = "../smr-sim" }
+quad-snd = "0.2.8"
+nanomp3 = { version = "0.2", default-features = false, features = ["std"] }

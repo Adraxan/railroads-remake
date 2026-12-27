@@ -1,0 +1,1724 @@
+//! Train motion along a station-to-station route.
+//!
+//! One `step` is one original SIM call with the fixed delta 0.25.
+
+use crate::economy::Car;
+use crate::network::{Network, PieceId, turn};
+use crate::world::Engine;
+use std::f32::consts::PI;
+
+/// Fixed SIM delta per step (original constant).
+pub const DELTA: f32 = 0.25;
+/// SIM steps per real second at normal game speed (the world tick is 250 ms).
+pub const STEPS_PER_SECOND: f32 = 4.0;
+/// `iLoadUnloadTurnTime` of a Depot (RRT_Depots.xml): SIM steps per stop action.
+pub const TURN_TIME: u32 = 4;
+/// Steps for which a train just bought does nothing.
+const NEW_TRAIN_WAIT: u32 = 4;
+
+/// Length of an engine or wagon whose model's hookups are unknown (ours).
+pub const ENGINE_LEN: f32 = 80.0;
+pub const CAR_LEN: f32 = 80.0;
+/// World ticks standing at a block limit before the lenient mode.
+pub const STUCK_TICKS: u32 = 151;
+/// Track of the next leg joined on past a platform.
+const JOINED: f32 = 2000.0;
+
+/// `way` to stop `s` goes on over the pieces after it where no switch or signal is between.
+fn lead_past(net: &Network, way: &mut Vec<(PieceId, bool)>, s: usize) {
+    let tracks = net.station_tracks(s);
+    while let Some(on) = way.last().and_then(|&r| net.goes_on(r))
+        && !tracks.contains(&on.0)
+        && way.iter().all(|r| r.0 != on.0)
+    {
+        way.push(on);
+    }
+}
+
+/// JSON has no infinity: no limit is written as null.
+mod limit_format {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(x: &f32, s: S) -> Result<S::Ok, S::Error> {
+        x.is_finite().then_some(*x).serialize(s)
+    }
+
+    pub fn deserialize<'a, D: Deserializer<'a>>(d: D) -> Result<f32, D::Error> {
+        Ok(Option::deserialize(d)?.unwrap_or(f32::INFINITY))
+    }
+}
+
+fn unlimited() -> f32 {
+    f32::INFINITY
+}
+
+/// Most stops on a train route.
+pub const MAX_STOPS: usize = 10;
+
+/// Steps a train stands at a stop with `actions` load/unload actions: one turn per action, plus the turn that finds nothing left to do.
+pub fn dwell(actions: u32) -> u32 {
+    dwell_at(actions, TURN_TIME)
+}
+
+/// Dwell with the stop station's `iLoadUnloadTurnTime`.
+pub fn dwell_at(actions: u32, turn_time: u32) -> u32 {
+    turn_time * (actions + 1)
+}
+
+/// Curve speed limit from per-step heading change (original thresholds).
+pub fn curve_limit(change_rad: f32) -> f32 {
+    let deg = change_rad * 57.295_78;
+    const STEPS: [(f32, f32); 8] =
+        [(6.5, 10.0), (5.5, 20.0), (4.75, 30.0), (4.0, 40.0), (3.25, 50.0), (2.5, 60.0), (2.0, 70.0), (1.5, 80.0)];
+    STEPS.iter().find(|(t, _)| deg > *t).map_or(200.0, |(_, v)| *v)
+}
+
+fn no_mods() -> [f32; 3] {
+    [1.0; 3]
+}
+
+/// Engine top speed with a given load resistance (load + grade drag).
+pub fn engine_speed(e: &Engine, counter: u32, load: f32) -> f32 {
+    engine_speed_with(e, counter, load, 0.0, 1.0)
+}
+
+/// The LocoPower patent scales 20P in the numerator only.
+pub fn engine_speed_with(e: &Engine, counter: u32, load: f32, drag: f32, power: f32) -> f32 {
+    let q = (counter / 500) as f32;
+    let p = 20.0 * e.power;
+    let rate = ((p * power) * 300.0) / (q + 300.0) * e.speed0 * 20.0;
+    let res = (p + load) + drag;
+    (rate / res).min(10.0 * e.max_speed)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum TrainState {
+    Running,
+    /// Standing at a station; steps left before departure.
+    Stopped(u32),
+}
+
+/// A number no other train has as long as the game runs.
+fn new_id() -> usize {
+    static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Train {
+    /// Tells it from the others for those who see and hear it.
+    #[serde(skip, default = "new_id")]
+    pub id: usize,
+    pub engine: Engine,
+    /// Current leg: departing from `stations[0]` towards `stations[1]`.
+    pub stations: [usize; 2],
+    /// Stops in order (2..=10); the train loops through them.
+    pub stops: Vec<usize>,
+    /// Index in `stops` of `stations[1]`.
+    pub leg: usize,
+    route: Vec<(PieceId, bool)>,
+    /// Cumulative route length at the end of each route piece.
+    bounds: Vec<f32>,
+    pub dist: f32,
+    pub limit: f32,
+    pub speed: f32,
+    pub target: f32,
+    pub counter: u32,
+    pub load: f32,
+    pub state: TrainState,
+    pub arrivals: u32,
+    /// World ticks until the next maintenance charge (every 40).
+    pub maintenance_in: u32,
+    /// Route distance the blocks ahead allow (∞ when free).
+    #[serde(default = "unlimited", with = "limit_format")]
+    pub block_limit: f32,
+    /// Strict block mode 1 (wait until the route to the next stop is free) or lenient 0.
+    pub strict: bool,
+    /// World ticks standing at the block limit.
+    pub stuck: u32,
+    /// Age in months at the owner's last review (rivals only).
+    #[serde(default)]
+    pub reviewed: u32,
+    /// The legs after this one to the end of the loop, each to a stop index by a route from the
+    /// platform before: planned when a loop starts, so track
+    /// built meanwhile is used from the next loop on.
+    #[serde(default)]
+    pub loop_plan: std::collections::VecDeque<(usize, Vec<(PieceId, bool)>)>,
+    /// The track of the legs of this loop it has already run.
+    #[serde(default)]
+    pub ran: Vec<PieceId>,
+    /// On its owner's review list (rivals only).
+    #[serde(default)]
+    pub review: bool,
+    /// Over 3 years old it once had more loads waiting than it can have cars (of
+    /// 1.1, rivals only): from Mogul on such a train may get a newer engine.
+    #[serde(default)]
+    pub full: bool,
+    /// Panel priority 0..=4 (2 = Normal).
+    pub priority: u8,
+    /// Cars behind the engine, one good each.
+    pub cars: Vec<Car>,
+    /// Player who runs it.
+    #[serde(default)]
+    pub owner: usize,
+    /// Its place in the owner's list of trains.
+    #[serde(default)]
+    pub slot: usize,
+    /// Per stop (same order as `stops`): the consist to leave with and "wait for full
+    /// load" (route stop record 0x18 B). Empty = keep the consist.
+    #[serde(default)]
+    pub plan: Vec<StopPlan>,
+    /// Steps until the next reroute attempt (priority·10 after each).
+    #[serde(default)]
+    pub reroute_in: u32,
+    /// The owner's patent modifiers: turn sharpness, uphill drag, power (set by `Game`).
+    #[serde(skip, default = "no_mods")]
+    pub mods: [f32; 3],
+    /// Speed sum and steps on the current leg (reset on departure)
+    /// and the best leg average so far, in mph.
+    #[serde(default)]
+    pub leg_sum: f32,
+    #[serde(default)]
+    pub leg_steps: u32,
+    #[serde(default)]
+    pub best: f32,
+    /// Its route was changed on the way: the next arrival counts for no speed record (bit 11).
+    #[serde(default)]
+    pub diverted: bool,
+    /// Income from its deliveries so far (ours, for the train list).
+    #[serde(default)]
+    pub earned: i64,
+    /// Customize Train: colour, skin and logo; None = the engine's defaults.
+    #[serde(default)]
+    pub look: Option<Look>,
+    /// Its own name, given with a world speed record: +10 % for passengers.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// At the stop it reached, being served one action at a time: the station's turn time.
+    #[serde(default)]
+    pub serving: Option<u32>,
+    /// Already on the way of the next leg during this stop, turned round for it or
+    /// not, and the stop its new route leads to (index in `stops`).
+    #[serde(default)]
+    pub turned: bool,
+    #[serde(default)]
+    pub next: Option<usize>,
+    /// Just come in: a rival's train gets its list of cars.
+    #[serde(default)]
+    pub arrived: bool,
+    /// At the first stop the next loop has begun: from now on cars are only added and loaded.
+    #[serde(default)]
+    pub begun: bool,
+    /// Turned round for that loop at a city: it stands where the turn put it, not where its length
+    /// would, until it leaves.
+    #[serde(default)]
+    pub stays: bool,
+    /// Whether it turns round at the stop ahead. Asked as it leaves the one before
+    /// (1.1); a new route given on the way does not ask again. `None` in
+    /// older saves: the way tells.
+    #[serde(default)]
+    pub turns: Option<bool>,
+    /// Length of the cars ahead of the first one to load at the annex it is heading for.
+    #[serde(default)]
+    pub lead: f32,
+    /// How far it has to go from the stop point, where a new train is put, before it takes on the
+    /// first car or cargo there.
+    #[serde(default)]
+    pub first_move: f32,
+    /// Just put on its route, with its first step to come: it does not age yet.
+    #[serde(default)]
+    pub new: bool,
+    /// Car waiting in the station's queue for its cargo, with its place in line.
+    #[serde(default)]
+    pub request: Option<(usize, u64)>,
+    /// A car is being loaded: world ticks left. No other train loads here meanwhile.
+    #[serde(default)]
+    pub loading: Option<u32>,
+    /// Goods of which a car was loaded less than full at this stop: its other empty cars of them
+    /// leave empty (mask).
+    #[serde(default)]
+    pub part_loaded: Vec<usize>,
+    /// Pitch and direction after the last step and the turn its speed limit goes
+    /// by. They stay as they are when it turns round at a stop.
+    #[serde(default)]
+    pub pitch: f32,
+    #[serde(default)]
+    pub heading: Option<f32>,
+    #[serde(default)]
+    pub turning: f32,
+    /// How far the last step moved it, and the distance it is drawn at (`Train::show`).
+    #[serde(skip)]
+    pub moved: f32,
+    /// Slowing down for a stop or a block: the bell rings as it begins.
+    #[serde(skip)]
+    pub braking: bool,
+    /// Waiting for one that goes over it on the same track: it is seen through.
+    #[serde(skip)]
+    pub passed: bool,
+    #[serde(skip)]
+    pub shown: f32,
+    /// Monthly history for the report screen and the panel.
+    #[serde(default)]
+    pub stats: TrainStats,
+}
+
+/// Customize Train (MSG_CUSTOMIZE_TRAIN_COLOR / TEXTURE_NEXT / DECAL_NEXT): the colour the
+/// NormalMap shader blends in where the normal map's alpha is below 1 (`f3PlayerColor`, train
+/// set from the engine's rgbDefaultColor), the texture variant
+/// (0 = `_diff`/`_nrml`, n = `_diff_v<n>`/`_nrml_v<n>`) and the logo (`train_decal_<n>.dds`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Look {
+    pub color: [u8; 3],
+    pub skin: u8,
+    pub logo: u8,
+}
+
+impl Look {
+    /// The colour as shaders take it.
+    pub fn paint(&self) -> macroquad::prelude::Vec3 {
+        self.color.map(|c| f32::from(c) / 255.0).into()
+    }
+}
+
+/// Hue 0..360, saturation and value 0..=255 to RGB, the Customize Train colour control's own
+/// integer conversion.
+pub fn hsv_to_rgb([h, s, v]: [i32; 3]) -> [u8; 3] {
+    if s == 0 {
+        return [v as u8; 3];
+    }
+    let (h, f) = (h.rem_euclid(360) / 60, h.rem_euclid(360) % 60);
+    let low = ((255 - s) * v * 2 + 255) / 510;
+    let part = |f: i32| ((15300 - f * s) * v * 2 + 15300) / 30600;
+    let (up, down) = (part(60 - f), part(f));
+    let (r, g, b) = match h {
+        0 => (v, up, low),
+        1 => (down, v, low),
+        2 => (low, v, up),
+        3 => (low, down, v),
+        4 => (up, low, v),
+        _ => (v, low, down),
+    };
+    [r as u8, g as u8, b as u8]
+}
+
+/// The inverse, for a colour the control opens on.
+pub fn rgb_to_hsv(c: [u8; 3]) -> [i32; 3] {
+    let [r, g, b] = c.map(i32::from);
+    let (v, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = v - min;
+    if d == 0 {
+        return [0, 0, v];
+    }
+    let turn = |a: i32, b: i32| ((a - b) as f32 * 60.0 / d as f32).round() as i32;
+    let h = if v == r {
+        turn(g, b)
+    } else if v == g {
+        120 + turn(b, r)
+    } else {
+        240 + turn(r, g)
+    };
+    [h.rem_euclid(360), (d * 255 + v / 2) / v, v]
+}
+
+/// A train's last 60 months (slot = month - 1 + (year mod 5)*12, cleared on the month's first
+/// world tick): world ticks moving, attaching/detaching cars, waiting
+///  with their running total, revenue and maintenance;
+/// lifetime the original.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct TrainStats {
+    pub moving: Vec<u32>,
+    pub attach: Vec<u32>,
+    pub wait: Vec<u32>,
+    pub ticks: u32,
+    pub revenue: Vec<i64>,
+    pub maint: Vec<i64>,
+    pub life_revenue: i64,
+    pub life_maint: i64,
+}
+
+fn ring<T: Default + Clone>(v: &mut Vec<T>) -> &mut Vec<T> {
+    if v.len() != 60 {
+        *v = vec![T::default(); 60];
+    }
+    v
+}
+
+impl TrainStats {
+    /// Month start: the slot's old counts leave the total and the slot restarts.
+    pub fn clear(&mut self, slot: usize) {
+        let gone = ring(&mut self.moving)[slot] + ring(&mut self.attach)[slot] + ring(&mut self.wait)[slot];
+        self.ticks -= gone.min(self.ticks);
+        self.moving[slot] = 0;
+        self.attach[slot] = 0;
+        self.wait[slot] = 0;
+        ring(&mut self.revenue)[slot] = 0;
+        ring(&mut self.maint)[slot] = 0;
+    }
+    /// One world tick: 0 moving/loading/unloading, 1 attaching/detaching cars, 2 waiting.
+    pub fn tick(&mut self, slot: usize, kind: u8) {
+        self.ticks += 1;
+        let r = match kind {
+            1 => &mut self.attach,
+            2 => &mut self.wait,
+            _ => &mut self.moving,
+        };
+        ring(r)[slot] += 1;
+    }
+    pub fn earn(&mut self, slot: usize, amount: i64) {
+        ring(&mut self.revenue)[slot] += amount;
+        self.life_revenue += amount;
+    }
+    pub fn upkeep(&mut self, slot: usize, amount: i64) {
+        ring(&mut self.maint)[slot] += amount;
+        self.life_maint += amount;
+    }
+    fn pct(&self, v: &[u32]) -> u32 {
+        if self.ticks == 0 { 0 } else { v.iter().sum::<u32>() * 100 / self.ticks }
+    }
+    /// "Attaching/detaching cars": trunc(sum*100 / total).
+    pub fn attach_pct(&self) -> u32 {
+        self.pct(&self.attach)
+    }
+    /// "Waiting", also the panel's "Waiting: @NUM%".
+    pub fn wait_pct(&self) -> u32 {
+        self.pct(&self.wait)
+    }
+    /// "Moving/loading/unloading": 100 minus the other two.
+    pub fn moving_pct(&self) -> i64 {
+        100 - self.attach_pct() as i64 - self.wait_pct() as i64
+    }
+    /// Revenue and upkeep of the `n` months before slot `now`.
+    pub fn last_months(&self, now: usize, n: usize) -> (i64, i64) {
+        let sum = |v: &[i64]| (1..=n).filter_map(|k| v.get((now + 60 - k) % 60)).sum();
+        (sum(&self.revenue), sum(&self.maint))
+    }
+    /// The report's "Last 5 Years": the sum over all 60 slots (1.0 called it "Last Year").
+    pub fn year_revenue(&self) -> i64 {
+        self.revenue.iter().sum()
+    }
+    pub fn year_maint(&self) -> i64 {
+        self.maint.iter().sum()
+    }
+}
+
+/// One stop of a train's route: goods of its cars (≤ 8) and
+/// whether the train waits there until its cars are full.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StopPlan {
+    pub cars: Vec<usize>,
+    pub wait_full: bool,
+}
+
+impl StopPlan {
+    /// How many cars of `good` the list has.
+    pub fn with_good(&self, good: usize) -> usize {
+        self.cars.iter().filter(|&&g| g == good).count()
+    }
+}
+
+impl Train {
+    /// Colour, skin and logo as drawn (the engine's colour, skin 0 and logo 1 until customized).
+    pub fn look(&self) -> Look {
+        self.look.unwrap_or(self.engine.look())
+    }
+
+    /// `busy` is the track in blocks with other trains: its first leg ends elsewhere if it can, the
+    /// later ones at the nearest platform, taken or not.
+    pub fn new(net: &Network, engine: Engine, stops: &[usize], goods: &[usize], busy: &[PieceId]) -> Option<Self> {
+        if stops.len() < 2 || stops.len() > MAX_STOPS {
+            return None;
+        }
+        let (from, to) = (stops[0], stops[1]);
+        let legs = net.whole_loop_past(stops, busy).or_else(|| net.whole_loop(stops))?;
+        let route = legs[0].clone();
+        let cars = goods.iter().map(|&g| engine.new_car(g)).collect();
+        let mut t = Self {
+            id: new_id(),
+            engine,
+            stations: [from, to],
+            stops: stops.to_vec(),
+            leg: 1,
+            route,
+            bounds: Vec::new(),
+            dist: 0.0,
+            limit: 0.0,
+            speed: 0.0,
+            target: 0.0,
+            counter: 0,
+            load: 0.0,
+            state: TrainState::Stopped(dwell(0)),
+            arrivals: 0,
+            maintenance_in: 40,
+            block_limit: f32::INFINITY,
+            strict: true,
+            stuck: 0,
+            reviewed: 0,
+            review: false,
+            full: false,
+            loop_plan: legs.into_iter().enumerate().map(|(k, way)| ((k + 1) % stops.len(), way)).collect(),
+            ran: Vec::new(),
+            priority: 2,
+            owner: 0,
+            slot: 0,
+            cars,
+            plan: Vec::new(),
+            reroute_in: 0,
+            mods: no_mods(),
+            leg_sum: 0.0,
+            leg_steps: 0,
+            best: 0.0,
+            diverted: false,
+            earned: 0,
+            stats: TrainStats::default(),
+            look: None,
+            title: None,
+            serving: None,
+            turned: false,
+            next: None,
+            arrived: true,
+            begun: false,
+            stays: false,
+            turns: Some(false),
+            lead: 0.0,
+            first_move: 0.0,
+            new: false,
+            request: None,
+            loading: None,
+            part_loaded: Vec::new(),
+            pitch: 0.0,
+            heading: None,
+            turning: 0.0,
+            moved: 0.0,
+            braking: false,
+            passed: false,
+            shown: 0.0,
+        };
+        t.measure(net);
+        t.dist = t.start_pos(net, from);
+        Some(t)
+    }
+
+    /// A train just bought: the engine alone, at its first stop and facing the
+    /// second, where the ordinary service adds the cars one by one behind it. The engine's origin
+    /// stands on the stop point itself: the original starts the path there at distance 0.
+    pub fn set_at_first_stop(&mut self, net: &Network) {
+        self.stations = [self.stops[1], self.stops[0]];
+        self.leg = 0;
+        (self.turned, self.turns) = (true, Some(false));
+        self.next = Some(1);
+        self.dist = self.stop_pos(net, 0, self.stops[0]) + self.engine.front;
+        self.limit = self.dist;
+        self.cars.clear();
+        self.new = true;
+        self.serving = Some(net.stations[self.stops[0]].def.turn_time);
+        self.state = TrainState::Stopped(NEW_TRAIN_WAIT + 1);
+        (self.heading, self.turning) = (Some(0.0), 0.0);
+        self.find_first_move(net);
+    }
+
+    /// The same for `old` moved to this route: with its cars, after what was left of its last stop.
+    pub fn moved_from(&mut self, net: &Network, old: &Train) {
+        self.set_at_first_stop(net);
+        self.cars = old.cars.clone();
+        self.find_first_move(net);
+        self.state = TrainState::Stopped(match (old.serving, old.state) {
+            (Some(_), TrainState::Stopped(left)) => left,
+            (Some(turn), TrainState::Running) => turn + 1,
+            _ => 1,
+        });
+        (self.heading, self.turning, self.pitch) = (old.heading, old.turning, old.pitch);
+    }
+
+    /// From the stop point to where a train as long as it is now halts at this stop: it goes there
+    /// before anything is added or loaded, and stays there however many cars are (keeps the length until the train leaves).
+    fn find_first_move(&mut self, net: &Network) {
+        let stop = self.stop_pos(net, 0, self.stops[0]);
+        self.first_move = (stop + self.length() * 0.5 + self.skew()).min(self.track_end()).max(stop) - self.dist;
+    }
+
+    #[cfg(test)]
+    pub fn route_for_test(&mut self, route: Vec<(PieceId, bool)>, net: &Network) {
+        (self.route, self.stations, self.turned, self.serving) = (route, [0, 1], false, None);
+        self.measure(net);
+    }
+
+    /// Come in over `legs[0]` with the engine's origin at `at`, leave the cars, turn round and stand
+    /// ready to go over `legs[1]`.
+    #[cfg(test)]
+    pub fn replay_for_test(&mut self, net: &Network, legs: [Vec<(PieceId, bool)>; 2], at: f32) {
+        let ([into, away], front) = (legs, self.engine.front);
+        (self.route, self.leg, self.stations, self.turned) = (into, 1, [0, 1], false);
+        let mut sum = 0.0;
+        self.bounds = self
+            .route
+            .iter()
+            .map(|r| {
+                sum += net.pieces[r.0].curve.length;
+                sum
+            })
+            .collect();
+        (self.dist, self.serving, self.lead) = (at + front, Some(TURN_TIME), 0.0);
+        let (heading, pitch) = self.sample(net, at);
+        (self.heading, self.pitch) = (Some(heading), pitch);
+        self.cars.clear();
+        self.load = 0.0;
+        let i = self.route.iter().position(|r| r.0 == 1).unwrap_or(0);
+        let past: Vec<(PieceId, bool)> = self.route[i + 1..].to_vec();
+        self.flip(net, away[past.len()..].to_vec(), true);
+        (self.serving, self.turned, self.state, self.speed) = (None, false, TrainState::Running, 0.0);
+        self.limit = f32::MAX;
+    }
+
+    /// Index in the route of the platform of the stop it is at or heading for: the last one on it, or
+    /// the first once it has turned there.
+    pub fn at_stop(&self, net: &Network) -> usize {
+        let tracks = net.station_tracks(self.stations[1]);
+        if self.turned {
+            return self.route.iter().position(|r| tracks.contains(&r.0)).unwrap_or(0);
+        }
+        self.route.iter().rposition(|r| tracks.contains(&r.0)).unwrap_or(self.route.len() - 1)
+    }
+
+    /// The stop its way leads to (index in `stops`).
+    fn ahead(&self) -> usize {
+        self.next.filter(|&n| self.turned && n < self.stops.len()).unwrap_or(self.leg)
+    }
+
+    /// Index in the route of the platform its way ends on.
+    pub fn way_end(&self, net: &Network) -> usize {
+        if self.ahead() == self.leg {
+            return self.at_stop(net);
+        }
+        let tracks = net.station_tracks(self.stops[self.ahead()]);
+        self.route.iter().rposition(|r| tracks.contains(&r.0)).unwrap_or(self.route.len() - 1)
+    }
+
+    /// The track of the station where it is or which it is heading for.
+    pub fn platform(&self, net: &Network) -> PieceId {
+        self.route[self.at_stop(net)].0
+    }
+
+    /// The piece after the one its engine is on, on the way to the stop ahead.
+    pub fn next_piece(&self, net: &Network) -> Option<PieceId> {
+        let k = self.route_index((self.dist - self.engine.front).max(0.0)) + 1;
+        (!self.turned && k <= self.at_stop(net)).then(|| self.route[k].0)
+    }
+
+    /// Its engine is on the last piece of its loop, which has piece `p` in it: since 1.1
+    /// no new way is looked for there, so that piece has to stay until the next loop is planned.
+    pub fn ends_loop_over(&self, net: &Network, p: PieceId) -> bool {
+        self.leg == 0
+            && !self.at_first_stop()
+            && self.route_index((self.dist - self.engine.front).max(0.0)) == self.at_stop(net)
+            && (self.ran.contains(&p) || self.route.iter().any(|r| r.0 == p))
+    }
+
+    /// Route distance of the stop point of station `s` on route piece `i`.
+    fn stop_pos(&self, net: &Network, i: usize, s: usize) -> f32 {
+        let (p, fwd) = self.route[i];
+        let at = net.stop_on_way(s, p);
+        let start = if i == 0 { 0.0 } else { self.bounds[i - 1] };
+        start + if fwd { at } else { net.pieces[p].curve.length - at }
+    }
+
+    /// Route pieces in order with direction.
+    pub fn route(&self) -> &[(PieceId, bool)] {
+        &self.route
+    }
+
+    fn piece_len(&self, net: &Network, i: usize) -> f32 {
+        net.pieces[self.route[i].0].curve.length
+    }
+
+    /// The way leads on past the platform as far as its block goes on without a switch: a train longer than that piece of track has room for stands on the next too.
+    fn run_past(&mut self, net: &Network) {
+        lead_past(net, &mut self.route, self.stations[1]);
+    }
+
+    /// Past the platform the way goes on by itself and, when the train leaves the stop the way it
+    /// came in, over the next leg's track, switches and signals too, until `JOINED` of it is there. Track its head stands on already stays.
+    fn lengthen(&mut self, net: &Network) {
+        if self.turned {
+            return self.run_past(net);
+        }
+        let at = self.at_stop(net);
+        let (mut head, mut end) = (0, self.piece_len(net, 0));
+        while end < self.dist && head + 1 < self.route.len() {
+            head += 1;
+            end += self.piece_len(net, head);
+        }
+        self.route.truncate(head.max(at) + 1);
+        self.run_past(net);
+        // (the last leg of the loop has none after it yet)
+        if self.leg == 0 {
+            return;
+        }
+        let Some((next, mut way)) = self.next_route(net).filter(|(_, way)| way[0].1 == self.route[at].1) else { return };
+        lead_past(net, &mut way, self.stops[next]);
+        let tracks = net.station_tracks(self.stations[1]);
+        let mut left = JOINED;
+        for (k, &on) in (at + 1..).zip(&way[1..]) {
+            if left <= 0.0 || tracks.contains(&on.0) {
+                break;
+            }
+            if self.route.get(k) != Some(&on) {
+                if k <= head && k < self.route.len() {
+                    break;
+                }
+                self.route.truncate(k);
+                self.route.push(on);
+            }
+            left -= self.piece_len(net, k);
+        }
+    }
+
+    pub(crate) fn measure(&mut self, net: &Network) {
+        if self.serving.is_none() {
+            self.lengthen(net);
+        }
+        let mut acc = 0.0;
+        self.bounds = (0..self.route.len())
+            .map(|i| {
+                acc += self.piece_len(net, i);
+                acc
+            })
+            .collect();
+        if self.serving.is_some() || self.stays {
+            return; // `limit` is where it stands or pulls up to
+        }
+        let last = self.at_stop(net);
+        let stop = self.stop_pos(net, last, self.stations[1]);
+        let head = if !self.at_annex(net) {
+            // the train centred on the destination platform: the head (`dist`) half a train
+            // past the stop point
+            stop + self.length() * 0.5 + self.skew()
+        } else if self.loads_car_by_car(net) && !self.turns_ahead(net) {
+            // the first car to load stands 100 past the stop point
+            stop + self.engine_len() + 100.0 + self.lead
+        } else {
+            // it halts with the engine on the stop point
+            stop + self.engine.front
+        };
+        // at most 50 short of the track's end
+        self.limit = head.min(self.track_end()).max(stop);
+    }
+
+    /// The stop is an industry's annex with a car list: cars are pulled under the loader one
+    /// by one.
+    pub fn loads_car_by_car(&self, net: &Network) -> bool {
+        self.at_annex(net) && self.plan.get(self.leg).is_some_and(|p| !p.cars.is_empty())
+    }
+
+    fn at_annex(&self, net: &Network) -> bool {
+        matches!(net.stations[self.stations[1]].serves, crate::network::Serves::Industry(_))
+    }
+
+    /// Whether it leaves the stop ahead the way it comes in, as asked when it set out
+    /// for it. The end of the loop is not looked past: there it turns as the next one begins.
+    fn turns_ahead(&self, net: &Network) -> bool {
+        self.turns.unwrap_or_else(|| self.leg != 0 && self.next_route(net).is_some_and(|(_, r)| r[0].1 != self.route[self.at_stop(net)].1))
+    }
+
+    /// Ask it for the stop it now sets out for.
+    fn ask_turn(&mut self, net: &Network) {
+        self.turns = None;
+        self.turns = Some(self.turns_ahead(net));
+    }
+
+    /// Where the head stands to work on the car behind `lead` of them, at such an annex.
+    pub fn service_pos(&self, net: &Network, lead: f32) -> f32 {
+        let i = self.at_stop(net);
+        (self.stop_pos(net, i, self.stations[1]) + self.engine_len() + 100.0 + lead).min(self.track_end())
+    }
+
+    /// How much further ahead of the engine's origin its front hookup is than the back one behind:
+    /// the stop point is counted from the origin and the back hookup.
+    fn skew(&self) -> f32 {
+        if self.engine.loco_len > 0.0 { 2.0 * self.engine.front - self.engine.loco_len } else { 0.0 }
+    }
+
+    /// The furthest the head may go: 50 short of the track's end for the back hookup's point, which
+    /// can put a long nose past the end; there it stops at the end (ours).
+    fn track_end(&self) -> f32 {
+        (self.total() - 50.0 + self.skew()).min(self.total())
+    }
+
+    /// Back hookup of the last vehicle from its origin; `None` for an engine alone.
+    fn last_back(&self) -> Option<f32> {
+        match self.cars.last() {
+            Some(c) => Some(self.car_back(c)),
+            None => (self.engine.tender_back < 0.0).then_some(self.engine.tender_back),
+        }
+    }
+
+    /// Index in `stops` and route of the next leg after the stop it is at or heading for.
+    pub fn next_route(&self, net: &Network) -> Option<(usize, Vec<(PieceId, bool)>)> {
+        let here = self.stations[1];
+        let at = self.route[self.at_stop(net)].0;
+        if let Some((next, route)) = self.planned(at) {
+            return Some((*next, route.clone()));
+        }
+        if let Some(plan) = self.plan_loop(net, self.leg, at) {
+            return plan.into_iter().next();
+        }
+        (1..=self.stops.len()).find_map(|k| {
+            let next = (self.leg + k) % self.stops.len();
+            let to = self.stops[next];
+            if to == here { None } else { net.route_to(here, at, to).map(|r| (next, r)) }
+        })
+    }
+
+    /// The next leg as planned at the start of the loop, unless a detour ended on another platform.
+    fn planned(&self, at: PieceId) -> Option<&(usize, Vec<(PieceId, bool)>)> {
+        self.loop_plan.front().filter(|x| x.0 == (self.leg + 1) % self.stops.len() && x.1.first().is_some_and(|r| r.0 == at))
+    }
+
+    /// Plan the legs from platform `at` of stop `leg` to the end of the loop, if every stop of it
+    /// can be reached and the second stop from there again.
+    fn plan_loop(&self, net: &Network, leg: usize, at: PieceId) -> Option<std::collections::VecDeque<(usize, Vec<(PieceId, bool)>)>> {
+        self.plan_loop_past(net, leg, at, &[])
+    }
+
+    /// The same without the tracks in `busy` at the next stop.
+    #[allow(clippy::type_complexity)]
+    fn plan_loop_past(
+        &self,
+        net: &Network,
+        leg: usize,
+        at: PieceId,
+        busy: &[PieceId],
+    ) -> Option<std::collections::VecDeque<(usize, Vec<(PieceId, bool)>)>> {
+        let here = self.stops[leg];
+        let legs: Vec<usize> = (leg + 1..=self.stops.len()).map(|k| k % self.stops.len()).collect();
+        let mut stops: Vec<usize> = legs.iter().map(|&k| self.stops[k]).collect();
+        // (a train that has skipped a stop stands elsewhere than its leg says)
+        if leg == self.leg && here != self.stations[1] || here == stops[0] {
+            return None;
+        }
+        // (a route that ends where it began needs no way back there)
+        if legs.len() > 1 && stops.last() == stops.get(stops.len() - 2) {
+            stops.pop();
+        }
+        let n = stops.len();
+        stops.push(self.stops[1]);
+        Some(legs.into_iter().zip(net.plan_stops(here, at, &stops, busy)?.into_iter().take(n)).collect())
+    }
+
+    /// The next leg leaves the way the train came in, so it turns round before cars are added
+    /// or loaded. True when it just did. Whether it turns was settled as it left the
+    /// last stop: with another route by now it moves all the same though it goes straight on, or
+    /// leaves without having turned.
+    pub fn turn_at_stop(&mut self, net: &Network) -> bool {
+        if self.turned && self.next.is_some() || !self.turns_ahead(net) {
+            return false;
+        }
+        let Some((next, way)) = self.next_route(net) else { return false };
+        if self.leg != 0 {
+            self.leg_run(net);
+        }
+        if way[0].1 != self.route[self.at_stop(net)].1 {
+            self.flip(net, way, true);
+        } else {
+            let i = self.at_stop(net);
+            self.dist = self.mirrored(net);
+            self.run_on(net, i, way);
+            self.turned = true;
+            self.measure(net);
+            self.dist = self.dist.min(self.total());
+            self.limit = self.dist;
+        }
+        (self.next, self.turns, self.speed) = (Some(next), Some(false), 0.0);
+        true
+    }
+
+    /// Where its head is once it has turned on the spot, along the way it came: what
+    /// was behind the stop point comes before it. An engine alone is as far on the other side of
+    /// the point, and at an annex nothing moves. Its way may begin at the platform:
+    /// it stays on that.
+    fn mirrored(&self, net: &Network) -> f32 {
+        let stop = self.stop_pos(net, self.at_stop(net), self.stations[1]);
+        if self.at_annex(net) { self.dist } else { (2.0 * stop - self.dist + self.turn_len()).max(self.length().min(self.dist)) }
+    }
+
+    fn turn_len(&self) -> f32 {
+        let front = self.engine.front;
+        self.last_back().map_or(2.0 * front, |back| self.length() + front + back)
+    }
+
+    /// Remember the track of the leg that ends here.
+    fn leg_run(&mut self, net: &Network) {
+        let (from, i) = (net.station_tracks(self.stations[0]), self.at_stop(net));
+        let first = self.route[..i].iter().position(|r| from.contains(&r.0)).unwrap_or(0);
+        self.ran.extend(self.route[first..=i].iter().map(|r| r.0));
+    }
+
+    /// It stands at the end of its loop, whose last cars are still to be unloaded there.
+    pub fn loop_ends(&self) -> bool {
+        self.leg == 0 && self.arrivals > 0 && !self.begun && self.stations[1] == self.stops[0]
+    }
+
+    /// The next loop begins on the track the train stands on: the whole of it is
+    /// planned at once and the train turns round if it has to. A step later it comes in once more,
+    /// where its length now puts it, unless the blocks ahead hold it, and only then takes on cars
+    /// and cargo. False when it cannot run the loop from here.
+    pub fn begin_loop(&mut self, net: &Network) -> bool {
+        let i = self.at_stop(net);
+        let Some(plan) = self.plan_loop(net, 0, self.route[i].0) else { return false };
+        let (next, way) = plan[0].clone();
+        self.loop_plan = plan;
+        let turns = way[0].1 != self.route[i].1;
+        if turns {
+            self.flip(net, way, true);
+        } else {
+            self.run_on(net, i, way);
+        }
+        (self.serving, self.turned, self.next, self.begun, self.turns) = (None, true, Some(next), true, Some(false));
+        self.speed = 0.0;
+        self.stays = turns && !self.at_annex(net);
+        // (past its first cargo it stands until the step, which puts it back with no speed at all)
+        self.measure(net);
+        true
+    }
+
+    /// `way` to stop `next`, or where the head stands past the platform on another branch than it
+    /// takes (the route was changed meanwhile), the shortest from there.
+    fn from_head(&self, net: &Network, next: usize, way: Vec<(PieceId, bool)>) -> Vec<(PieceId, bool)> {
+        let (at, head) = (self.at_stop(net), self.route_index(self.dist));
+        if self.turned || head <= at || self.route[at..=head].iter().zip(&way).all(|(a, b)| a == b) {
+            return way;
+        }
+        match net.search(&[self.route[head]], &net.station_tracks(self.stops[next])) {
+            Some(on) => [&self.route[at..head], &on].concat(),
+            None => way,
+        }
+    }
+
+    /// Go on by `way` from the platform, piece `i` of the route, keeping the track still under the
+    /// cars.
+    fn run_on(&mut self, net: &Network, i: usize, way: Vec<(PieceId, bool)>) {
+        let tail = self.dist - self.length();
+        let first = self.bounds.partition_point(|&b| b <= tail).min(i);
+        self.dist -= if first == 0 { 0.0 } else { self.bounds[first - 1] };
+        self.route.truncate(i);
+        self.route.drain(..first);
+        self.route.extend(way);
+        self.run_past(net);
+    }
+
+    /// Face the other way on the station track, on to `route`: standing where it stood. At an annex the engine stays as far past the stop point as it was (moves only city trains, the end of the loop the original all), and so does a train that was
+    /// not to turn here (`turned` false). The first step off still goes by the slope it
+    /// came in on and takes the turn for the sharpest of curves, so the second may be held to 10
+    /// (saved games: `a_saved_train_sets_off_as_in_the_original`).
+    fn flip(&mut self, net: &Network, route: Vec<(PieceId, bool)>, turned: bool) {
+        let i = self.at_stop(net);
+        let start = if i == 0 { 0.0 } else { self.bounds[i - 1] };
+        let len = if turned && (!self.at_annex(net) || self.leg == 0) {
+            self.turn_len()
+        } else {
+            // (counted from the stop point: the same number the other way)
+            2.0 * (self.dist - self.stop_pos(net, i, self.stations[1]))
+        };
+        // the head may be past the platform piece (cars dropped by a train that had turned):
+        // that track stays in the route, or the train would end up before its start
+        let head = self.route_index(self.dist).max(i);
+        let end = start + (i..=head).map(|k| self.piece_len(net, k)).sum::<f32>();
+        self.dist = end - self.dist + len;
+        let mut route = route;
+        route.splice(0..0, self.route[i + 1..=head].iter().rev().map(|&(p, fwd)| (p, !fwd)));
+        self.route = route;
+        self.run_past(net);
+        self.turned = !self.turned;
+        self.serving.get_or_insert(TURN_TIME);
+        self.measure(net);
+        // a train longer than the whole way to the next stop
+        self.dist = self.dist.min(self.total());
+        self.limit = self.dist;
+    }
+
+    /// Head position when setting off from station `s`: where it stood on arrival, facing the
+    /// other way if the train turned.
+    fn start_pos(&self, net: &Network, s: usize) -> f32 {
+        let len = self.length();
+        (self.stop_pos(net, 0, s) + len * 0.5).max(len + 50.0).min(self.limit)
+    }
+
+    /// Train length: hookup to hookup over engine, tender and cars.
+    pub fn length(&self) -> f32 {
+        self.engine_len() + self.cars.iter().map(|c| self.car_len(c)).sum::<f32>()
+    }
+
+    /// How many of its cars are for `good`.
+    pub fn with_good(&self, good: usize) -> usize {
+        self.cars.iter().filter(|c| c.good == good).count()
+    }
+
+    /// Another engine; the cars stay as they were built.
+    pub fn set_engine(&mut self, engine: crate::world::Engine) {
+        for c in self.cars.iter_mut().filter(|c| c.body.is_none()) {
+            c.body = self.engine.new_car(c.good).body;
+        }
+        self.engine = engine;
+    }
+
+    pub fn car_len(&self, c: &Car) -> f32 {
+        let len = c.body.as_ref().map(|b| b.len).or_else(|| self.engine.car_lens.get(c.good).copied());
+        len.filter(|l| *l > 0.0).unwrap_or(CAR_LEN)
+    }
+
+    /// Back hookup of a car from its origin (negative).
+    pub fn car_back(&self, c: &Car) -> f32 {
+        let back = c.body.as_ref().map(|b| b.back).or_else(|| self.engine.car_backs.get(c.good).copied());
+        back.filter(|b| *b < 0.0).unwrap_or(self.car_len(c) * -0.5)
+    }
+
+    /// The middle of car `c`.
+    pub fn car_xyz(&self, net: &Network, c: usize) -> [f32; 3] {
+        let ahead: f32 = self.cars[..c].iter().map(|c| self.car_len(c)).sum();
+        self.pose(net, self.dist - self.engine_len() - ahead - self.car_len(&self.cars[c]) * 0.5).0
+    }
+
+    pub fn engine_len(&self) -> f32 {
+        if self.engine.len > 0.0 { self.engine.len } else { ENGINE_LEN }
+    }
+
+    /// Locomotive body length without tender (for 1.5x block standoff).
+    pub fn loco_len(&self) -> f32 {
+        if self.engine.loco_len > 0.0 { self.engine.loco_len } else { self.engine_len() }
+    }
+
+    /// Route pieces overlapping route distances [from, to], with the distance where each
+    /// starts.
+    pub fn pieces_between(&self, from: f32, to: f32) -> impl Iterator<Item = (PieceId, f32)> + '_ {
+        (0..self.route.len()).filter_map(move |i| {
+            let start = if i == 0 { 0.0 } else { self.bounds[i - 1] };
+            (self.bounds[i] >= from && start <= to).then_some((self.route[i].0, start))
+        })
+    }
+
+    /// Track under the train: piece and the arc range covered, in the piece's own direction.
+    pub fn spans(&self, net: &Network) -> Vec<(PieceId, f32, f32)> {
+        let (from, to) = (self.dist - self.length(), self.dist);
+        (0..self.route.len())
+            .filter_map(|i| {
+                let start = if i == 0 { 0.0 } else { self.bounds[i - 1] };
+                if self.bounds[i] < from || start > to {
+                    return None;
+                }
+                let len = self.piece_len(net, i);
+                let (a, b) = ((from - start).clamp(0.0, len), (to - start).clamp(0.0, len));
+                let (p, fwd) = self.route[i];
+                Some(if fwd { (p, a, b) } else { (p, len - b, len - a) })
+            })
+            .collect()
+    }
+
+    pub fn total(&self) -> f32 {
+        *self.bounds.last().unwrap_or(&0.0)
+    }
+
+    /// Piece and arc length from its `a` end at route distance `d`.
+    pub fn locate(&self, net: &Network, d: f32) -> (PieceId, f32) {
+        let d = d.clamp(0.0, self.total());
+        let i = self.bounds.partition_point(|&b| b < d).min(self.route.len() - 1);
+        let start = if i == 0 { 0.0 } else { self.bounds[i - 1] };
+        let (piece, fwd) = self.route[i];
+        let len = net.pieces[piece].curve.length;
+        (piece, if fwd { d - start } else { len - (d - start) })
+    }
+
+    /// Where the train is drawn `part` (0..1) of the way through the current world tick: the
+    /// game's second, presentation copy of the motion starts each tick from
+    /// where the simulation stood and runs up to where it has got to.
+    pub fn show(&mut self, part: f32) {
+        self.shown = self.dist - self.moved * (1.0 - part.clamp(0.0, 1.0));
+    }
+
+    /// Like `locate`, but behind the start of the route it goes on along the track straight back.
+    /// Past the track's ends the arc length is less than 0 or more than the piece has.
+    pub fn locate_past(&self, net: &Network, d: f32) -> Option<(PieceId, f32)> {
+        let (mut p, mut fwd) = *self.route.first()?;
+        let over = d - self.total();
+        if over > 0.0 {
+            let &(p, fwd) = self.route.last()?;
+            return Some((p, if fwd { net.pieces[p].curve.length + over } else { -over }));
+        }
+        if d >= 0.0 {
+            return Some(self.locate(net, d));
+        }
+        let mut left = -d;
+        for _ in 0..16 {
+            let n = if fwd { net.pieces[p].a } else { net.pieces[p].b };
+            let ahead = net.away(p, n);
+            let Some(q) = net.nodes[n].pieces.iter().copied().find(|&q| q != p && turn(net.away(q, n), ahead) > PI * 0.9) else { break };
+            (p, fwd) = (q, net.pieces[q].b == n);
+            let len = net.pieces[q].curve.length;
+            if left <= len {
+                return Some((p, if fwd { len - left } else { left }));
+            }
+            left -= len;
+        }
+        Some((p, if fwd { -left } else { net.pieces[p].curve.length + left }))
+    }
+
+    /// Heading and pitch (uphill positive) of the way at route distance `d` as the motion feels
+    /// them: the parameter of a piece grows evenly with its length.
+    fn sample(&self, net: &Network, d: f32) -> (f32, f32) {
+        let d = d.clamp(0.0, self.total());
+        let i = self.bounds.partition_point(|&b| b < d).min(self.route.len() - 1);
+        let start = if i == 0 { 0.0 } else { self.bounds[i - 1] };
+        let (piece, fwd) = self.route[i];
+        let curve = &net.pieces[piece].curve;
+        let t = ((if fwd { d - start } else { curve.length - (d - start) }) / curve.length.max(1.0)).clamp(0.0, 1.0);
+        let (h, p) = (curve.heading(t), crate::structures::pitch(curve, curve.derivative(t)[2]));
+        if fwd { (h, p) } else { ((h + PI) % (2.0 * PI), -p) }
+    }
+
+    /// Going up so steeply that it loses speed: the engine is seen to struggle.
+    pub fn labours(&self, net: &Network) -> bool {
+        self.target < self.speed && self.sample(net, self.dist - self.engine.front).1 >= crate::gait::STEEP
+    }
+
+    /// Position and travel heading at route distance `d`.
+    pub fn pose(&self, net: &Network, d: f32) -> ([f32; 3], f32) {
+        let d = d.clamp(0.0, self.total());
+        let i = self.bounds.partition_point(|&b| b < d).min(self.route.len() - 1);
+        let start = if i == 0 { 0.0 } else { self.bounds[i - 1] };
+        let (piece, fwd) = self.route[i];
+        let curve = &net.pieces[piece].curve;
+        let rel = d - start;
+        let s = if fwd { rel } else { curve.length - rel };
+        let t = curve.t_at(s);
+        let h = curve.heading(t);
+        (curve.point(t), if fwd { h } else { (h + PI) % (2.0 * PI) })
+    }
+
+    /// Average speed of the leg just run (mph).
+    pub fn leg_average(&self) -> f32 {
+        if self.leg_steps == 0 { 0.0 } else { self.leg_sum / self.leg_steps as f32 }
+    }
+
+    /// World tick age/cargo counter increment, called before
+    /// maintenance so age tiers trigger on exact 1000-tick multiples. False when it did not age:
+    /// one just put on its route has no way before its next step.
+    pub fn age_tick(&mut self) -> bool {
+        for car in self.cars.iter_mut().filter(|c| c.amount > 0.0) {
+            car.counter += 1;
+        }
+        self.counter += !self.new as u32;
+        !self.new
+    }
+
+    /// One SIM step; returns true when the train has just arrived at `stations[1]`.
+    pub fn step(&mut self, net: &Network) -> bool {
+        (self.moved, self.new) = (0.0, false);
+        if let TrainState::Stopped(left) = self.state {
+            if left > 1 {
+                self.state = TrainState::Stopped(left - 1);
+                return false;
+            }
+            self.state = TrainState::Running;
+            // one longer than its whole way already stands at the next stop: it arrives there
+            if self.dist >= self.limit && self.serving.is_some() {
+                self.turn_around(net);
+            }
+            (self.leg_sum, self.leg_steps) = (0.0, 0);
+        }
+        let stop_at = self.limit.min(self.block_limit.max(self.dist));
+
+        // grade drag: clamp(pitch, −0.02, 0.5)·load·10; empty trains feel no grade
+        // felt where the engine's origin stood after the last step
+        let mut drag = (self.pitch.clamp(-0.02, 0.5) * self.load) * 10.0;
+        if drag > 0.0 {
+            drag *= self.mods[1];
+        }
+        let engine = engine_speed_with(&self.engine, self.counter, self.load, drag, self.mods[2]);
+        let mut target = engine.min(curve_limit(self.turning));
+
+        // braking towards the stop point or the block limit, where it stands with its speed
+        // running down to 4; twice as fast when pulling up to the next car
+        let rem = stop_at - self.dist;
+        let s = self.speed * 0.1;
+        let stop = (s * s) * self.speed;
+        self.braking = false;
+        if rem < stop {
+            let cand = rem * 0.05 + 4.0;
+            if cand < target {
+                target = cand;
+                self.braking = self.serving.is_none();
+            }
+            if self.serving.is_some() {
+                target += target;
+            }
+        }
+        self.target = target;
+
+        let acc = (target - self.speed) * if target > self.speed { 0.5 } else { 0.8 };
+        self.speed += DELTA * acc;
+        if self.speed < 0.0 {
+            self.speed = 0.0;
+        }
+        let inc = (DELTA * self.speed) * 7.5;
+        let from = self.dist;
+        self.dist = (self.dist + inc).min(stop_at);
+        // (a new train jumps back to its place)
+        self.moved = (self.dist - from).max(0.0);
+        // distance 0.25·speed·7.5 and time 0.25 per step, average ×0.13333 = mean speed
+        self.leg_sum += self.speed;
+        self.leg_steps += 1;
+        self.look_ahead(net, inc, stop_at);
+        // (one the blocks hold exactly here goes on waiting)
+        // The speed stays as it is: only turning round, leaving and the start of a car's loading take
+        // it away, so with nothing of that it pulls up to its cargo with the speed it came in with.
+        if self.dist >= self.limit && self.dist < self.block_limit {
+            if let Some(turn) = self.serving {
+                // pulled up to the next car
+                self.state = TrainState::Stopped(turn + 1);
+                return false;
+            }
+            self.arrivals += u32::from(!self.begun);
+            self.arrived = true;
+            self.serving = Some(TURN_TIME);
+            self.state = TrainState::Stopped(1);
+            return true;
+        }
+        false
+    }
+
+    /// The turn that limits the next step's speed (`sim_lookahead.rs`): the change of
+    /// direction in this step of `inc`, raised halfway towards any larger one in the next four;
+    /// next to nothing where the track 400 units on points much the same way as here.
+    fn look_ahead(&mut self, net: &Network, inc: f32, stop_at: f32) {
+        let at = (self.dist - self.engine.front).max(0.0);
+        let (here, pitch) = self.sample(net, at);
+        self.pitch = pitch;
+        let mut curve = self.heading.map_or(0.0, |h| turn(h, here));
+        self.heading = Some(here);
+        let far = if self.dist < stop_at { turn(self.sample(net, at + 400.0).0, here) } else { 0.0 };
+        let mut last = here;
+        for k in 1..=4 {
+            let h = self.sample(net, at + inc * k as f32).0;
+            let change = turn(h, last);
+            if change > curve {
+                curve = (change + curve) * 0.5;
+            }
+            last = h;
+        }
+        curve *= self.mods[0];
+        self.turning = if far < curve { curve * 0.008 + far } else { curve };
+    }
+
+    /// Ready to leave a stop: the next step departs.
+    pub fn departing(&self) -> bool {
+        self.serving.is_some() && self.state == TrainState::Stopped(1) && self.dist >= self.limit
+    }
+
+    /// On its way from one stop to the next: not standing at one, pulling up there or waiting there
+    /// for the next loop's way to be free.
+    pub fn under_way(&self) -> bool {
+        self.state == TrainState::Running && self.serving.is_none() && !self.begun
+    }
+
+    /// Piece `p` was split at arc length `s` into `p` (first part) and `new`: patch the route in
+    /// place. The halves are new curves of other lengths; the train stays as far along the one under its head.
+    pub fn on_split(&mut self, net: &Network, p: PieceId, s: f32, new: PieceId) {
+        let head = self.route_index(self.dist);
+        let start = if head == 0 { 0.0 } else { self.bounds[head - 1] };
+        let (mut into, long) = (self.dist - start, self.bounds[head] - start);
+        let cut = self.route[head];
+        let at_limit = self.dist >= self.limit;
+        let mut head = head + self.route[..head].iter().filter(|r| r.0 == p).count();
+        for old in std::iter::once(&mut self.route).chain(self.loop_plan.iter_mut().map(|x| &mut x.1)) {
+            let mut route = Vec::with_capacity(old.len() + 1);
+            for &(q, fwd) in old.iter() {
+                if q != p {
+                    route.push((q, fwd));
+                } else if fwd {
+                    route.extend([(p, true), (new, true)]);
+                } else {
+                    route.extend([(new, false), (p, false)]);
+                }
+            }
+            *old = route;
+        }
+        // a leg begins and ends on the platform's own half
+        let on = |s: usize, r: &(PieceId, bool)| net.station_tracks(s).contains(&r.0);
+        let n = self.stops.len();
+        for (next, r) in &mut self.loop_plan {
+            let (from, to) = (self.stops[(*next + n - 1) % n], self.stops[*next % n]);
+            if r.len() > 1 && !on(from, &r[0]) && on(from, &r[1]) {
+                r.remove(0);
+            }
+            if r.len() > 1 && !on(to, &r[r.len() - 1]) && on(to, &r[r.len() - 2]) {
+                r.pop();
+            }
+        }
+        if self.ran.contains(&p) {
+            self.ran.push(new);
+        }
+        let len = |q: PieceId| net.pieces[q].curve.length;
+        if cut.0 == p {
+            let (first, second, s) = if cut.1 { (p, new, s) } else { (new, p, long - s) };
+            into = if into <= s { into * len(first) / s.max(1.0) } else { len(first) + (into - s) * len(second) / (long - s).max(1.0) };
+        }
+        // (one that has turned keeps the track its cars still stand on)
+        let lies = self.dist - self.length() < len(self.route[0].0);
+        if self.turned && !lies && self.route.len() > 1 && !on(self.stations[1], &self.route[0]) && on(self.stations[1], &self.route[1]) {
+            let off = len(self.route.remove(0).0);
+            if head == 0 {
+                into = (into - off).max(0.0);
+            } else {
+                head -= 1;
+            }
+        }
+        self.measure(net);
+        let start = if head == 0 { 0.0 } else { self.bounds[head - 1] };
+        let at = start + into;
+        if self.serving.is_some() || self.stays {
+            self.limit += at - self.dist;
+            self.dist = at;
+        } else {
+            self.dist = if at_limit { at.max(self.limit) } else { at }.min(self.total());
+        }
+    }
+
+    /// Head for the next stop by the current shortest route (new track counts); stops
+    /// that cannot be reached are skipped; with none reachable, reverse along the route.
+    pub fn turn_around(&mut self, net: &Network) {
+        self.speed = 0.0;
+        self.strict = true;
+        let here = self.stations[1];
+        let i = self.at_stop(net);
+        let found = match self.next.filter(|&n| self.turned && n < self.stops.len()) {
+            // already on the next leg's way
+            Some(n) => Some((n, self.route[i..].to_vec())),
+            None => self.next_route(net),
+        };
+        let platform = self.route[i].0;
+        if self.planned(platform).is_none() {
+            self.loop_plan = self.plan_loop(net, self.leg, platform).unwrap_or_default();
+        }
+        if found.as_ref().is_some_and(|f| self.loop_plan.front().is_some_and(|p| p.0 == f.0)) {
+            self.loop_plan.pop_front();
+        } else {
+            self.loop_plan.clear();
+        }
+        let Some((next, new)) = found else {
+            let turned = std::mem::take(&mut self.turned);
+            (self.serving, self.next, self.begun, self.stays) = (None, None, false, false);
+            if turned {
+                self.stations.swap(0, 1);
+                self.measure(net);
+            } else {
+                self.reverse(net);
+            }
+            return;
+        };
+        if self.leg == 0 {
+            self.ran.clear();
+        } else if !self.turned {
+            self.leg_run(net);
+        }
+        // it turns now if it was to and had nothing to load
+        let turns = self.turns_ahead(net);
+        if new[0].1 != self.route[i].1 {
+            self.flip(net, new, turns || self.leg == 0);
+        } else {
+            let new = self.from_head(net, next, new);
+            if turns {
+                self.dist = self.mirrored(net);
+            }
+            self.run_on(net, i, new);
+        }
+        self.stations = [here, self.stops[next]];
+        self.leg = next;
+        (self.serving, self.turned, self.next, self.begun, self.stays, self.lead) = (None, false, None, false, false, 0.0);
+        self.ask_turn(net);
+        self.measure(net);
+        self.dist = self.dist.min(self.total());
+    }
+
+    /// Set how much of the train is done with when it reaches the annex ahead.
+    pub fn set_lead(&mut self, net: &Network, lead: f32) {
+        self.lead = lead;
+        self.measure(net);
+    }
+
+    /// the original with the original: from the first
+    /// piece ahead that is not `free` back to the train, at the first switch whose other branch
+    /// is free, go that way and on to the stop by the shortest track (a passing loop, another
+    /// platform).
+    /// `None` when there is no switch before that piece, else whether it changed its way; the
+    /// new platform's block has to be free too.
+    pub fn try_reroute(&mut self, net: &Network, i: usize, free: impl Fn(PieceId) -> bool) -> Option<bool> {
+        let k = (i + 1..=self.way_end(net)).find(|&k| !free(self.route[k].0))?;
+        let ahead = self.ahead();
+        let goals = self.good_platforms(net, net.station_tracks(self.stops[ahead]).into_iter().filter(|&p| free(p)).collect());
+        let mut tried = None;
+        for j in (i + 1..=k).rev() {
+            let Some(other) = net.other_branch(self.route[j - 1], self.route[j].0) else { continue };
+            tried = Some(false);
+            if !free(other.0) {
+                continue;
+            }
+            let path = if goals.contains(&other.0) { Some(vec![other]) } else { net.search(&[other], &goals) };
+            if let Some(path) = path {
+                let stands = self.turned.then_some(self.limit);
+                self.route.truncate(j);
+                self.route.extend(path);
+                // the later legs are planned anew too
+                let mut plan = self.plan_loop(net, ahead, self.route[self.way_end(net)].0).unwrap_or_default();
+                if ahead != self.leg {
+                    plan.push_front((ahead, self.route[self.at_stop(net)..].to_vec()));
+                }
+                self.loop_plan = plan;
+                self.measure(net);
+                self.limit = stands.unwrap_or(self.limit);
+                return Some(true);
+            }
+        }
+        tried
+    }
+
+    /// Those of `tracks` the rest of the loop can be run from, or all when it cannot
+    /// as it is (plans on to the end of the loop).
+    fn good_platforms(&self, net: &Network, tracks: Vec<PieceId>) -> Vec<PieceId> {
+        let good: Vec<_> = tracks.iter().copied().filter(|&p| self.runs_on_from(net, p)).collect();
+        if good.is_empty() && !self.loop_goes_on(net) { tracks } else { good }
+    }
+
+    /// The platforms of `stop`, the one ahead, that let it run on, or all of them when none does.
+    fn platforms_to_run_on(&self, net: &Network, stop: usize) -> Vec<PieceId> {
+        let tracks = net.station_tracks(stop);
+        let good: Vec<_> = tracks.iter().copied().filter(|&p| self.runs_on_from(net, p)).collect();
+        if good.is_empty() { tracks } else { good }
+    }
+
+    /// The rest of the loop can be run from platform `at` of the stop its way leads to; where that
+    /// is the first stop again, the loop after it.
+    fn runs_on_from(&self, net: &Network, at: PieceId) -> bool {
+        let leg = self.ahead();
+        if leg + 1 == self.stops.len() && self.stops[0] == self.stops[leg] {
+            let mut rest = self.stops[1..].to_vec();
+            if rest.last() != Some(&self.stops[0]) {
+                rest.push(self.stops[0]);
+            }
+            rest.push(self.stops[1]);
+            return net.plan_stops(self.stops[0], at, &rest, &[]).is_some();
+        }
+        self.plan_loop(net, leg, at).is_some()
+    }
+
+    /// Index in the route of the piece at route distance `d`.
+    pub fn route_index(&self, d: f32) -> usize {
+        self.bounds.partition_point(|&b| b < d).min(self.route.len() - 1)
+    }
+
+    /// How far the head may go when the way is not free: the engine's origin 1.5
+    /// engine lengths short of the first block ahead of piece `i` that is not free, or of the
+    /// last block before it that is entered where two tracks join, so that the junction stays
+    /// clear; with no such block, of the end of the route.
+    pub fn held_at(&self, net: &Network, i: usize, blocks: &[usize], free: impl Fn(PieceId) -> bool) -> f32 {
+        let mut block = blocks[self.route[i].0];
+        let mut before_join = None;
+        let mut end = self.total();
+        for k in i + 1..self.route.len() {
+            let at = self.route[k];
+            if blocks[at.0] == block {
+                continue;
+            }
+            if !free(at.0) {
+                end = before_join.unwrap_or(self.bounds[k - 1]);
+                break;
+            }
+            block = blocks[at.0];
+            if net.joins(at) {
+                before_join = Some(self.bounds[k - 1]);
+            }
+        }
+        (end - 1.5 * self.loco_len() + self.engine.front).max(self.dist)
+    }
+
+    /// Whether the rest of the loop can be run from the platform it is at or heading for.
+    pub fn loop_goes_on(&self, net: &Network) -> bool {
+        self.runs_on_from(net, self.route[self.way_end(net)].0)
+    }
+
+    /// Its loop has not set out from the first stop yet.
+    pub fn at_first_stop(&self) -> bool {
+        self.leg == 0 && (self.arrivals == 0 || self.begun)
+    }
+
+    /// The train given the route of `new` at its first stop: it stands at once at the new one, as
+    /// far past the stop point as it stood, though not past the end of a way shorter than that, and
+    /// goes on with what it was doing (1.1). One that has turned but not come in again
+    /// yet stands on the stop point: there may be no track behind it.
+    pub fn starts_over(&self, net: &Network, new: Train) -> Train {
+        let mut t = self.clone();
+        let past = (self.dist - self.stop_pos(net, self.at_stop(net), self.stations[1])).max(0.0);
+        (t.stations, t.stops, t.route, t.bounds, t.loop_plan) =
+            ([new.stops[1], new.stops[0]], new.stops, new.route, new.bounds, new.loop_plan);
+        (t.turned, t.next, t.turns, t.request) = (true, Some(1), Some(false), None);
+        t.dist = (t.stop_pos(net, 0, t.stops[0]) + past).min(t.track_end());
+        t.limit += t.dist - self.dist;
+        t
+    }
+
+    /// Leave at once for platform `goal` of stop `leg` of a changed route, no slower
+    /// for it, by the shortest way from the piece under it (whole pieces, wherever on
+    /// it the train is), so the way it faces or the other way round. Already on that platform it
+    /// runs the way the track was laid, and is put back when the stop point lies behind it. The engine turns
+    /// on the spot, and the cars come to stand behind it on the way it had ahead; when that is too
+    /// short or not `free`, they stay (there the original hides them), and the end becomes the head, with
+    /// the way from there.
+    /// `None` when no track leads there, else this train on its way and the length of that beyond
+    /// this piece, by which the nearest stop is picked.
+    pub fn headed_for(&self, net: &Network, leg: usize, goal: PieceId, free: impl Fn(PieceId) -> bool) -> Option<(Self, f32)> {
+        let at = |d: f32| self.bounds.partition_point(|&b| b < d).min(self.route.len() - 1);
+        let i = at(self.dist - self.engine.front);
+        let (here, on) = self.route[i];
+        let way = |(p, on): (PieceId, bool)| if p == goal { Some(vec![(p, on)]) } else { net.search(&[(p, on)], &[goal]) };
+        let mut ways: Vec<(f32, bool)> = [false, true]
+            .into_iter()
+            .filter(|&back| here != goal || on != back)
+            .filter_map(|back| Some((way((here, on != back))?[1..].iter().map(|r| net.pieces[r.0].curve.length).sum(), back)))
+            .collect();
+        ways.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if here == goal {
+            ways.push((0.0, false));
+        }
+        let tail = (self.dist - self.length()).max(0.0);
+        let first = self.bounds.partition_point(|&b| b <= tail).min(i);
+        let start = if first == 0 { 0.0 } else { self.bounds[first - 1] };
+        let turned = |from: usize, to: usize| self.route[from..=to].iter().rev().map(|&(p, fwd)| (p, !fwd)).collect::<Vec<_>>();
+        // where its head and its end are once the engine has turned
+        let nose = (self.dist - 2.0 * self.engine.front).max(0.0);
+        let end = nose + self.length();
+        let to = at(end).max(i);
+        let room = end <= self.total() && self.route[at(nose)..=to].iter().all(|r| free(r.0));
+        let (route, dist, far) = ways.into_iter().find_map(|(far, back)| {
+            let (mut route, dist) = match (back, room) {
+                (false, _) => (self.route[first..=i].to_vec(), self.dist - start),
+                (true, true) => (turned(i, to), self.bounds[to] - nose),
+                (true, false) => (turned(first, i), self.bounds[i] - tail),
+            };
+            let from = route.pop()?;
+            // (nor away from the platform it is on)
+            if here == goal && from.0 != goal {
+                return None;
+            }
+            route.extend(way(from)?);
+            Some((route, dist, far))
+        })?;
+        let mut t = self.clone();
+        (t.route, t.dist, t.leg) = (route, dist, leg);
+        t.stations = [self.stations[1], self.stops[leg]];
+        (t.serving, t.turned, t.next, t.begun, t.stays, t.lead, t.arrived) = (None, false, None, false, false, 0.0, false);
+        t.loop_plan.clear();
+        t.loading = None;
+        t.request = None;
+        t.part_loaded.clear();
+        (t.leg_sum, t.leg_steps) = (0.0, 0);
+        t.state = TrainState::Running;
+        t.measure(net);
+        if t.dist > t.limit {
+            t.put_back(net);
+        }
+        Some((t, far))
+    }
+
+    /// Past its place at the stop ahead it is put back there at once (as the next step does in the
+    /// exe, and from 80 on it has no speed left), with the track behind the platform
+    /// under its cars.
+    fn put_back(&mut self, net: &Network) {
+        let i = self.at_stop(net);
+        if i == 0 {
+            let mut behind = vec![(self.route[0].0, !self.route[0].1)];
+            lead_past(net, &mut behind, self.stations[1]);
+            self.route.splice(0..1, behind.into_iter().rev().map(|(p, fwd)| (p, !fwd)));
+        }
+        if self.dist - self.limit >= 80.0 {
+            self.speed = 0.0;
+        }
+        self.dist = 0.0;
+        self.measure(net);
+        self.dist = self.limit;
+    }
+
+    /// Old enough for its owner's review: over 5 years every 2 years, over 12 every
+    /// year. A new engine does not reset `reviewed`; one reviewed at a greater age is due at once.
+    pub fn review_due(&self, month: u32) -> bool {
+        let age = self.counter / month;
+        let since = age.wrapping_sub(self.reviewed);
+        if age > 144 { since >= 12 } else { age > 60 && since >= 24 }
+    }
+
+    /// After `net.remove_piece(removed)` moved piece `moved` into its slot: renumber the
+    /// route and, when the removed piece still lay ahead, re-plan from the piece under the head to
+    /// the destination (since 1.1 not for one already passed), also when
+    /// only a later leg had it: from the next piece on, to the nearest platform that is `free`, or
+    /// with none of those to the nearest of all. False when there is no way.
+    pub fn after_removal(&mut self, net: &Network, removed: PieceId, moved: PieceId, free: impl Fn(PieceId) -> bool) -> bool {
+        let renum = |q: PieceId| Network::renumber(q, removed, moved);
+        self.ran.retain(|&q| q != removed);
+        self.ran.iter_mut().for_each(|q| *q = renum(*q));
+        let later = self.loop_plan.iter().any(|x| x.1.iter().any(|r| r.0 == removed));
+        if later {
+            self.loop_plan.clear();
+        }
+        for r in self.loop_plan.iter_mut().flat_map(|x| &mut x.1) {
+            r.0 = renum(r.0);
+        }
+        if !later && !self.route.iter().any(|r| r.0 == removed) {
+            for r in &mut self.route {
+                r.0 = renum(r.0);
+            }
+            return true;
+        }
+        let i = self.bounds.partition_point(|&b| b < self.dist).min(self.route.len() - 1);
+        if self.route[i].0 == removed {
+            return false;
+        }
+        let cur = (renum(self.route[i].0), self.route[i].1);
+        // the track under the cars stays in the route, and a platform it has run past with its head
+        let tail = self.dist - self.length();
+        let mut first = self.bounds.partition_point(|&b| b <= tail).min(i);
+        let goals = net.station_tracks(self.stations[1]);
+        let at = |r: &(PieceId, bool)| r.0 != removed && goals.contains(&renum(r.0));
+        // (the next leg's track past the platform is joined on anew)
+        if !self.turned
+            && let Some(k) = self.route.iter().rposition(at)
+        {
+            self.route.truncate(k.max(i) + 1);
+        }
+        let platform = if self.turned { self.route.iter().position(at) } else { self.route.iter().rposition(at) }.filter(|&k| k <= i);
+        if let Some(k) = platform {
+            first = first.min(k);
+        }
+        while let Some(k) = (first..i).find(|&k| self.route[k].0 == removed) {
+            first = k + 1;
+        }
+        let offset = if first == 0 { 0.0 } else { self.bounds[first - 1] };
+        let mut kept: Vec<_> = self.route[first..i].iter().map(|r| (renum(r.0), r.1)).collect();
+        let past = !self.turned && platform.is_some_and(|k| k >= first);
+        // a train that has turned at its stop already faces the next one
+        let stop = self.next.filter(|&n| self.turned && n < self.stops.len()).map_or(self.stations[1], |n| self.stops[n]);
+        let gone = self.route[i..].iter().any(|r| r.0 == removed);
+        let path = if past || !gone && !later {
+            self.route[i..].iter().map(|r| (renum(r.0), r.1)).collect()
+        } else {
+            let next = (self.route_index((self.dist - self.engine.front).max(0.0)) + 1).min(self.route.len() - 1).max(i);
+            let next = if self.route[i..=next].iter().any(|r| r.0 == removed) { i } else { next };
+            let mut path: Vec<_> = self.route[i..=next].iter().map(|r| (renum(r.0), r.1)).collect();
+            let all = self.platforms_to_run_on(net, stop);
+            let empty: Vec<_> = all.iter().copied().filter(|&p| free(p)).collect();
+            let from = path.pop().unwrap_or(cur);
+            if all.contains(&from.0) {
+                path.push(from);
+            } else if let Some(p) = net.search(&[from], &empty).or_else(|| net.search(&[from], &all)) {
+                path.extend(p);
+            } else if gone {
+                return false;
+            } else {
+                path = self.route[i..].iter().map(|r| (renum(r.0), r.1)).collect();
+            }
+            path
+        };
+        kept.extend(path);
+        self.route = kept;
+        self.dist -= offset;
+        self.limit -= offset;
+        // at a stop the next leg is the one that looks for a free platform
+        if later && past && self.serving.is_some() && self.leg != 0 {
+            let to = net.station_tracks(self.stops[(self.leg + 1) % self.stops.len()]);
+            let taken: Vec<_> = to.into_iter().filter(|&p| !free(p)).collect();
+            let at = self.route[self.at_stop(net)].0;
+            self.loop_plan =
+                self.plan_loop_past(net, self.leg, at, &taken).or_else(|| self.plan_loop(net, self.leg, at)).unwrap_or_default();
+        }
+        if self.serving.is_some() && !self.turned {
+            self.lengthen(net);
+        }
+        self.measure(net);
+        true
+    }
+
+    /// Reverse along the same route back to the other station.
+    fn reverse(&mut self, net: &Network) {
+        let total = self.total();
+        self.route.reverse();
+        for r in &mut self.route {
+            r.1 = !r.1;
+        }
+        self.stations.swap(0, 1);
+        self.measure(net);
+        self.dist = (total - self.dist + self.length()).min(self.limit);
+        self.heading = None;
+        self.turning = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn customize_colour_conversion() {
+        for (hsv, rgb) in [
+            ([0, 255, 255], [255, 0, 0]),
+            ([60, 255, 255], [255, 255, 0]),
+            ([120, 255, 255], [0, 255, 0]),
+            ([240, 255, 255], [0, 0, 255]),
+            ([300, 255, 128], [128, 0, 128]),
+            ([77, 0, 90], [90; 3]),
+        ] {
+            assert_eq!(hsv_to_rgb(hsv), rgb);
+        }
+        // opening the screen on an engine's colour and touching nothing must not shift it visibly
+        for c in [[38, 117, 79], [45, 146, 216], [34, 34, 178], [26, 131, 8], [255, 255, 255], [0, 0, 0]] {
+            let back = hsv_to_rgb(rgb_to_hsv(c));
+            assert!((0..3).all(|k| back[k].abs_diff(c[k]) <= 2), "{c:?} -> {back:?}");
+        }
+    }
+
+    fn grasshopper() -> Engine {
+        Engine {
+            icon: None,
+            name: "Grasshopper".into(),
+            title: String::new(),
+            year: 1830,
+            max_speed: 3.0,
+            speed0: 4.0,
+            power: 2.0,
+            cost: 20000,
+            maintenance: 500,
+            kfm: String::new(),
+            tender: None,
+            car: String::new(),
+            len: 0.0,
+            loco_len: 0.0,
+            tender_back: 0.0,
+            car_backs: Vec::new(),
+            car_lens: Vec::new(),
+            front: 0.0,
+            passengers_and_mail_only: false,
+            image: None,
+            manufacturer: String::new(),
+            color: [255; 3],
+            run_length: 0.0,
+            engineer: false,
+        }
+    }
+
+    #[test]
+    fn grasshopper_tops_out_at_30() {
+        // min(20*Speed0, 10*MaxSpeed) = min(80, 30)
+        assert_eq!(engine_speed(&grasshopper(), 0, 0.0), 30.0);
+    }
+
+    #[test]
+    fn curve_limits_follow_thresholds() {
+        assert_eq!(curve_limit(0.0), 200.0);
+        assert_eq!(curve_limit(7.0f32.to_radians()), 10.0);
+        assert_eq!(curve_limit(1.6f32.to_radians()), 80.0);
+    }
+}

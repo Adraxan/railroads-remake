@@ -1,0 +1,11 @@
+[package]
+name = "smr-nif"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Gamebryo NIF reader driven by the niftools nif.xml schema"
+
+[dependencies]
+anyhow.workspace = true
+roxmltree.workspace = true

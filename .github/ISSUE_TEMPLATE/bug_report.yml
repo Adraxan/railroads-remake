@@ -1,0 +1,81 @@
+name: Bug report
+description: Something breaks, crashes or looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Press **Ctrl+B** in the game first. It saves a folder with a screenshot, your comment, a text report and a save in `Documents/railroads-re/reports` (Extended: `Documents/railroads-re-experimental/reports`). After a crash, look there for `crash-….txt`.
+
+        Everything you attach here is public, so check the files first. Please don't upload files from the original game.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Scenario, year, what you clicked. "Happens at random" is fine too.
+  - type: textarea
+    id: report
+    attributes:
+      label: Contents of report.txt or crash-….txt
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The first line of report.txt, or the name of the file you downloaded.
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition
+      options:
+        - Classic (main)
+        - Extended (next)
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Built from source on Linux
+    validations:
+      required: true
+  - type: dropdown
+    id: copy
+    attributes:
+      label: Version of the original game
+      options:
+        - Steam
+        - GOG
+        - Disc
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: patch
+    attributes:
+      label: Patch 1.1 for the original game
+      description: report.txt and the window after a crash name the version.
+      options:
+        - Installed
+        - Not installed
+        - I don't know
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Screenshot and save
+      description: Drop screen.png and a zipped save.json here.

@@ -1,0 +1,511 @@
+//! The keys by system, and the list the game shows (Cmd+/ on a Mac, Ctrl+/ elsewhere).
+//!
+//! On a Mac the Command key does what Ctrl does elsewhere, and the F keys (which there need
+//! `fn`, and F11 belongs to the system) have Command twins. The F keys keep working.
+
+use macroquad::input::KeyCode;
+use std::collections::HashMap;
+
+/// Running on macOS.
+pub const MAC: bool = cfg!(target_os = "macos");
+
+/// The key to hold for a shortcut, as written on the keyboard.
+pub const MODIFIER: &str = if MAC { "Cmd" } else { "Ctrl" };
+
+/// `(mac, elsewhere)`: whichever this system writes.
+pub const fn by_system(mac: &'static str, other: &'static str) -> &'static str {
+    if MAC { mac } else { other }
+}
+
+/// One line of the list: a heading (empty keys) or keys and what they do.
+pub type Line = (&'static str, &'static str);
+
+/// Every control of the game, for a Mac or for the rest.
+pub fn list(mac: bool) -> Vec<Line> {
+    let k = |m: &'static str, o: &'static str| if mac { m } else { o };
+    vec![
+        ("", "Camera"),
+        ("Arrows, screen edge", "Scroll the view (Shift: faster)"),
+        ("Home, End, Page Up / Down", "Scroll slantwise"),
+        (k("Option + Left / Right", "Ctrl + Left / Right"), "Rotate"),
+        (k("Scroll (two fingers), Shift + X / Z", "Mouse wheel, Shift + X / Z"), "Zoom"),
+        (k("Two-finger click drag", "Right or middle button drag"), "Rotate with the pointer"),
+        (". / ,", "Next train / next station"),
+        ("A", "Follow the selected train"),
+        (k("Cmd + G", "Ctrl + G"), "List of cities"),
+        (k("Cmd + 0", "Scroll Lock"), "Center the view"),
+        ("", "Building"),
+        ("T / D / B", "Track / double track / station"),
+        ("R", "Buy a train"),
+        ("1 2 3 4", "Station, track, train, signal"),
+        ("+ / -  (Shift: faster)", "Raise or lower the track end"),
+        (k("Return", "Enter"), "Put the track end back on the ground"),
+        ("X / Z", "Next / previous open end of track"),
+        ("E  (Shift: back)", "Turn a free-standing station"),
+        (k("Delete", "Delete, Backspace"), "Remove the selected train or track"),
+        ("Space (hold)", "Hide trees and buildings"),
+        ("Tab (hold)", "Show each railroad's track"),
+        ("", "Game"),
+        ("P", "Pause"),
+        ("G", "Speed"),
+        ("C", "Paint the selected train"),
+        ("B / H  (train selected)", "Bell / whistle"),
+        ("K / L  (auction)", "Raise the bid"),
+        ("Q", "Event log"),
+        ("Esc", "Main menu"),
+        ("", "Reports"),
+        (k("Cmd + 1 ... Cmd + 4", "F1 ... F4"), "Finances, competition, goals, trains"),
+        (k("Cmd + 5 ... Cmd + 7", "F5 ... F7"), "Goods, industries, patents"),
+        ("", "Saving and settings"),
+        (k("Cmd + S / Cmd + L", "Ctrl + S / Ctrl + L"), "Save / load a game"),
+        (k("Cmd + Shift + S / L", "F9 / F12"), "Quick save / quick load"),
+        (k("Cmd + ,", "Ctrl + O"), "Options"),
+        (k("Cmd + Shift + 3", "Print Screen"), k("Picture of the screen (macOS)", "Picture of the screen")),
+        (k("Cmd + Shift + A", "F8"), "Sound and music on or off"),
+        (k("Cmd + Q", "Alt + F4"), "Quit the game"),
+        (k("Cmd + /", "Ctrl + /"), "This list"),
+        ("", "Ours: reports and debug"),
+        (k("Cmd + B", "Ctrl + B"), "Report a bug"),
+        (k("Cmd + Shift + K", "F10"), "Track shape: ours or the original's"),
+        (k("Cmd + D", "F11"), "Debug panel; again: track and routes"),
+        (k("Cmd + Shift + M", "Ctrl + M"), "Debug panel open: +$1,000,000"),
+        (k("Cmd + Shift + T", "Ctrl + T"), "Debug panel open: skip one minute"),
+    ]
+}
+
+/// The commands behind the lines of [`list`] that name their keys, by what they do.
+const BEHIND: [(&str, &[(KeyCode, bool)]); 16] = {
+    use KeyCode::*;
+    [
+        ("Next train / next station", &[(Period, false), (Comma, false)]),
+        ("Follow the selected train", &[(A, false)]),
+        ("List of cities", &[(G, true)]),
+        ("Center the view", &[(ScrollLock, false)]),
+        ("Track / double track / station", &[(T, false), (D, false), (B, false)]),
+        ("Buy a train", &[(R, false)]),
+        ("Hide trees and buildings", &[(Space, false)]),
+        ("Show each railroad's track", &[(Tab, false)]),
+        ("Pause", &[(P, false)]),
+        ("Speed", &[(G, false)]),
+        ("Paint the selected train", &[(C, false)]),
+        ("Bell / whistle", &[(BELL, false), (H, false)]),
+        ("Event log", &[(Q, false)]),
+        ("Save / load a game", &[(S, true), (L, true)]),
+        ("Quick save / quick load", &[(F9, false), (F12, false)]),
+        ("Options", &[(O, true)]),
+    ]
+};
+
+/// What to press for a line of the list: as it says while its commands are on the keys an English
+/// game starts with, else the keys they are on.
+pub fn now(line: Line) -> String {
+    let ids = BEHIND.iter().find(|b| b.0 == line.1).map_or(&[][..], |b| b.1);
+    if ids.iter().all(|&(id, ctrl)| bound(id, ctrl) == Some(start(id, ctrl))) {
+        return line.0.into();
+    }
+    let keys: Vec<_> = ids.iter().map(|&(id, ctrl)| label(id, ctrl)).filter(|l| !l.is_empty()).collect();
+    if keys.is_empty() { "-".into() } else { keys.join(" / ") }
+}
+
+/// Where a key counts: the same one may do another thing elsewhere.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Place {
+    Global,
+    /// A train is selected.
+    Train,
+    /// While laying track.
+    Track,
+    /// In the hall where the engine is chosen.
+    Roundhouse,
+}
+
+/// Commands that start on a key which another command or a dialog has too: the code knows them by
+/// keys no keyboard sends.
+pub const BELL: KeyCode = KeyCode::F13;
+/// Raise and lower the track's end three times faster, nearer and farther: all with Shift.
+pub const RAISE_FAST: [KeyCode; 2] = [KeyCode::F14, KeyCode::F15];
+pub const LOWER_FAST: [KeyCode; 2] = [KeyCode::F16, KeyCode::F17];
+pub const ZOOM: [KeyCode; 2] = [KeyCode::F18, KeyCode::F19];
+/// The track's end back on the ground.
+pub const LEVEL: [KeyCode; 2] = [KeyCode::F20, KeyCode::F21];
+/// The second key that removes what is selected.
+pub const REMOVE: KeyCode = KeyCode::F22;
+/// The game menu, without what Escape does in a dialog.
+pub const MENU: KeyCode = KeyCode::F23;
+/// Takes the engine shown in the hall.
+pub const SELECT: KeyCode = KeyCode::F24;
+
+/// The commands of the original's KeyMap.xml that this game has, in the original's order: name,
+/// description, the key they go by in the code, with Ctrl, where. The arrows stay where they are
+/// (so in 1.1), and the commands marked Debug are not there: the original leaves them out too.
+pub const COMMANDS: [(&str, &str, KeyCode, bool, Place); 48] = {
+    use KeyCode::*;
+    use Place::*;
+    [
+        ("ActivateBell", "Activate Train Bell", BELL, false, Train),
+        ("ActivateHornOrWhistle", "Activate Train Horn/Whistle", H, false, Train),
+        ("BuildDepot", "Build Depot", B, false, Global),
+        ("BuyTrain", "Buy Train", R, false, Global),
+        ("CustomizeSelectedTrain", "Customize Selected Train", C, false, Train),
+        ("CycleGameSpeed", "Cycle Game Speed", G, false, Global),
+        ("DecreaseTrackElevation", "Decrease Track Elevation", KpSubtract, false, Track),
+        ("DecreaseTrackElevationAlternate", "Decrease Track Elevation (Alternate)", Minus, false, Track),
+        ("DecreaseTrackElevationAlternateFast", "Decrease Track Elevation (Fast Mode Alternate)", LOWER_FAST[1], false, Track),
+        ("DecreaseTrackElevationFast", "Decrease Track Elevation (Fast Mode)", LOWER_FAST[0], false, Track),
+        ("DeleteSelectedObject", "Delete Selected Object", Delete, false, Global),
+        ("DeleteSelectedObjectAlternate", "Delete Selected Object (Alternate)", REMOVE, false, Global),
+        ("DoubleTrack", "Double Track", D, false, Global),
+        ("ForceTrackColorCoding", "Force Track Color Coding", Tab, false, Global),
+        ("HideClutter", "Hide Clutter", Space, false, Global),
+        ("IncreaseTrackElevation", "Increase Track Elevation", KpAdd, false, Track),
+        ("IncreaseTrackElevationAlternate", "Increase Track Elevation (Alternate)", Equal, false, Track),
+        ("IncreaseTrackElevationAlternateFast", "Increase Track Elevation (Fast Mode Alternate)", RAISE_FAST[1], false, Track),
+        ("IncreaseTrackElevationFast", "Increase Track Elevation (Fast Mode)", RAISE_FAST[0], false, Track),
+        ("JumpToCity", "Jump To City", G, true, Global),
+        ("LoadGame", "Load Game", L, true, Global),
+        ("LockCameraToTrain", "Lock Camera To Train", A, false, Train),
+        ("Pause", "Pause", P, false, Global),
+        ("PauseAlternate", "Pause (Alternate)", KeyCode::Pause, false, Global),
+        ("QuickLoad", "Quick Load", F12, false, Global),
+        ("QuickSave", "Quick Save", F9, false, Global),
+        ("ResetCameraPosition", "Reset Camera Position", ScrollLock, false, Global),
+        ("ResetTrackElevation", "Reset Track Elevation", LEVEL[0], false, Track),
+        ("ResetTrackElevationAlternate", "Reset Track Elevation (Alternate)", LEVEL[1], false, Track),
+        ("SaveGame", "Save Game", S, true, Global),
+        ("SelectCurrentRoundhouseTrain", "Select Current Roundhouse Train", SELECT, false, Roundhouse),
+        ("SelectNextDepot", "Select Next Depot", Comma, false, Global),
+        ("SelectNextTrain", "Select Next Train", Period, false, Global),
+        ("ShowEventLog", "Show Event and Chat Log", Q, false, Global),
+        ("TakeScreenShot", "Take Screenshot", PrintScreen, false, Global),
+        ("ToggleBuildTrackScreen", "Toggle Build Track Screen", T, false, Global),
+        ("ToggleCompetitionReport", "Toggle Competition Report", F2, false, Global),
+        ("ToggleFinancialReport", "Toggle Financial Report", F1, false, Global),
+        ("ToggleFlyingCamera", "Toggle Flying Camera", F, true, Global),
+        ("ToggleGameMenu", "Toggle Game Menu", MENU, false, Global),
+        ("ToggleGoodsReport", "Toggle Goods Report", F5, false, Global),
+        ("ToggleIndustriesReport", "Toggle Industries Report", F6, false, Global),
+        ("ToggleOptionsScreen", "Toggle Options Screen", O, true, Global),
+        ("TogglePatentsReport", "Toggle Patents Report", F7, false, Global),
+        ("ToggleTrainsReport", "Toggle Trains Report", F4, false, Global),
+        ("ToggleVictoryReport", "Toggle Victory Report", F3, false, Global),
+        ("ZoomIn", "Zoom In", ZOOM[0], false, Global),
+        ("ZoomOut", "Zoom Out", ZOOM[1], false, Global),
+    ]
+};
+
+/// A key and what is held with it, all of it exactly.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Chord {
+    /// `Unknown`: none.
+    pub key: KeyCode,
+    /// Ctrl (Command on a Mac), Shift, Alt.
+    pub held: [bool; 3],
+}
+
+/// Names of the keys in KeyMap.xml that are not just the letter, digit or F key; the first of a
+/// key's names is the one written.
+const NAMES: [(&str, KeyCode); 56] = {
+    use KeyCode::*;
+    [
+        ("SystemRequest", PrintScreen),
+        ("Print", PrintScreen),
+        ("Left", Left),
+        ("Right", Right),
+        ("Up", Up),
+        ("Down", Down),
+        ("Space", Space),
+        ("Tab", Tab),
+        ("Return", Enter),
+        ("Escape", Escape),
+        ("Backspace", Backspace),
+        ("Delete", Delete),
+        ("Insert", Insert),
+        ("Home", Home),
+        ("End", End),
+        ("PageUp", PageUp),
+        ("Prior", PageUp),
+        ("PageDown", PageDown),
+        ("Next", PageDown),
+        ("ScrollLock", ScrollLock),
+        ("Pause", Pause),
+        ("Greater", Period),
+        ("Period", Period),
+        ("Comma", Comma),
+        ("Less", Comma),
+        ("AsciiTilde", GraveAccent),
+        ("Grave", GraveAccent),
+        ("Question", Slash),
+        ("Slash", Slash),
+        ("Semicolon", Semicolon),
+        ("Colon", Semicolon),
+        ("QuoteDbl", Apostrophe),
+        ("Apostrophe", Apostrophe),
+        ("BracketLeft", LeftBracket),
+        ("BracketRight", RightBracket),
+        ("Bar", Backslash),
+        ("BackSlash", Backslash),
+        ("Backslash", Backslash),
+        ("Plus", KpAdd),
+        ("Equal", Equal),
+        ("Minus", KpSubtract),
+        ("Underscore", Minus),
+        ("Multiply", KpMultiply),
+        ("KP_Divide", KpDivide),
+        ("KP_Decimal", KpDecimal),
+        ("KP_0", Kp0),
+        ("KP_1", Kp1),
+        ("KP_2", Kp2),
+        ("KP_3", Kp3),
+        ("KP_4", Kp4),
+        ("KP_5", Kp5),
+        ("KP_6", Kp6),
+        ("KP_7", Kp7),
+        ("KP_8", Kp8),
+        ("KP_9", Kp9),
+        ("", KeyCode::Unknown),
+    ]
+};
+
+const AZ: [KeyCode; 26] = {
+    use KeyCode::*;
+    [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z]
+};
+const DIGITS: [KeyCode; 10] = {
+    use KeyCode::*;
+    [Key0, Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9]
+};
+const FN: [KeyCode; 12] = {
+    use KeyCode::*;
+    [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12]
+};
+
+/// A key by its name in KeyMap.xml; no name = no key.
+fn named(name: &str) -> Option<KeyCode> {
+    if let [c] = name.as_bytes() {
+        return match c.to_ascii_uppercase() {
+            c @ b'A'..=b'Z' => Some(AZ[(c - b'A') as usize]),
+            c @ b'0'..=b'9' => Some(DIGITS[(c - b'0') as usize]),
+            _ => None,
+        };
+    }
+    if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse::<usize>().ok()) {
+        return FN.get(n.checked_sub(1)?).copied();
+    }
+    NAMES.iter().find(|n| n.0 == name).map(|n| n.1)
+}
+
+/// The name of a key a command can be put on.
+pub fn name(k: KeyCode) -> Option<String> {
+    let at = |list: &[KeyCode]| list.iter().position(|&x| x == k);
+    at(&AZ)
+        .map(|i| ((b'A' + i as u8) as char).to_string())
+        .or(at(&DIGITS).map(|i| i.to_string()))
+        .or(at(&FN).map(|i| format!("F{}", i + 1)))
+        .or(NAMES.iter().find(|n| n.1 == k).map(|n| n.0.to_string()))
+}
+
+/// A key with what is held, as the original writes it: a sign by itself, others by
+/// name; with no key yet, what is held.
+pub fn shown(c: Chord) -> String {
+    let mut out = String::new();
+    for (on, name) in c.held.into_iter().zip([MODIFIER, "Shift_Left", "Alt_Left"]) {
+        if on {
+            out += name;
+            out.push('+');
+        }
+    }
+    match c.key {
+        KeyCode::Enter => out + "Enter",
+        KeyCode::KpAdd => out + "+",
+        KeyCode::KpSubtract => out + "-",
+        KeyCode::KpMultiply => out + "*",
+        KeyCode::KpDivide => out + "/",
+        KeyCode::KpDecimal => out + ".",
+        k => out + &name(k).unwrap_or_default(),
+    }
+}
+
+/// Commands moved from where they start, by the code's key and Ctrl.
+type Bindings = HashMap<(KeyCode, bool), Chord>;
+
+/// What the command the code knows by `id` and `ctrl` starts on.
+fn start(id: KeyCode, ctrl: bool) -> Chord {
+    use KeyCode::*;
+    let key = match id {
+        BELL => B,
+        F14 => KpAdd,
+        F15 => Equal,
+        F16 => KpSubtract,
+        F17 => Minus,
+        F18 => X,
+        F19 => Z,
+        F20 => Enter,
+        F21 | REMOVE => Backspace,
+        MENU => Escape,
+        SELECT => Enter,
+        k => k,
+    };
+    let shift = [RAISE_FAST, LOWER_FAST, ZOOM].concat().contains(&id);
+    Chord { key, held: [ctrl, shift, false] }
+}
+
+/// What a KeyMap.xml changes.
+fn read(xml: &str) -> Bindings {
+    let field = |b: &str, tag: &str| Some(b.split_once(&format!("<{tag}>"))?.1.split_once("</")?.0.trim().to_string());
+    let mut out = Bindings::new();
+    for b in xml.split("<Command>").skip(1) {
+        let (Some(name), Some(key)) = (field(b, "szName"), field(b, "szKey")) else { continue };
+        let Some(&(_, _, id, ctrl, _)) = COMMANDS.iter().find(|c| c.0 == name) else { continue };
+        let held = |tag| field(b, tag).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let new = named(&key).map(|key| Chord { key, held: ["bCtrl", "bShift", "bAlt"].map(held) });
+        if let Some(c) = new.filter(|&c| c != start(id, ctrl)) {
+            out.insert((id, ctrl), c);
+        }
+    }
+    out
+}
+
+fn write(map: &Bindings) -> String {
+    let mut out = "<?xml version=\"1.0\"?>\n<KeyMap>\n\t<KeyMapVersion>2</KeyMapVersion>\n\t<Commands>\n".to_string();
+    for (command, about, id, ctrl, place) in COMMANDS {
+        let c = map.get(&(id, ctrl)).copied().unwrap_or(start(id, ctrl));
+        let (key, [ctrl, shift, alt]) = (name(c.key).unwrap_or_default(), c.held);
+        out += &format!(
+            "\t\t<Command>\n\t\t\t<szName>{command}</szName>\n\t\t\t<szDescription>{about}</szDescription>\n\t\t\t<szContext>{place:?}</szContext>\n\t\t\t<KeySequence>\n\t\t\t\t<szKey>{key}</szKey>\n\t\t\t\t<bShift>{shift}</bShift>\n\t\t\t\t<bCtrl>{ctrl}</bCtrl>\n\t\t\t\t<bAlt>{alt}</bAlt>\n\t\t\t</KeySequence>\n\t\t</Command>\n"
+        );
+    }
+    out + "\t</Commands>\n</KeyMap>\n"
+}
+
+fn dir() -> std::path::PathBuf {
+    crate::health::reports_dir().parent().map(|d| d.to_path_buf()).unwrap_or_default()
+}
+
+/// KeyMap.xml in our folder, else the original's own one.
+fn stored() -> Bindings {
+    let theirs = dir().parent().map(|d| d.join("My Games/Sid Meier's Railroads!"));
+    [Some(dir()), theirs]
+        .into_iter()
+        .flatten()
+        .find_map(|d| std::fs::read_to_string(d.join("KeyMap.xml")).ok())
+        .map_or_else(first, |x| read(&x))
+}
+
+/// The keys the original begins with in the player's language; [`COMMANDS`] has the English ones.
+fn first() -> Bindings {
+    let name = format!("Assets/Localization/KeyMap_{}.xml", crate::lang::code());
+    let theirs = std::fs::read(crate::files::file(&crate::world::install_dir(), &name));
+    theirs.map(|x| read(&String::from_utf8_lossy(&x))).unwrap_or_default()
+}
+
+fn map() -> std::sync::MutexGuard<'static, Bindings> {
+    static MAP: std::sync::LazyLock<std::sync::Mutex<Bindings>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(stored()));
+    MAP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The key a command is on, by the one the code knows it by; None when no command goes by it.
+pub fn bound(id: KeyCode, ctrl: bool) -> Option<Chord> {
+    let known = COMMANDS.iter().any(|c| (c.2, c.3) == (id, ctrl));
+    known.then(|| map().get(&(id, ctrl)).copied().unwrap_or(start(id, ctrl)))
+}
+
+/// How a command's key is shown.
+pub fn label(id: KeyCode, ctrl: bool) -> String {
+    bound(id, ctrl).map(shown).unwrap_or_default()
+}
+
+/// Does a command that counts everywhere have this key?
+pub fn in_use(c: Chord) -> bool {
+    COMMANDS.iter().any(|x| x.4 == Place::Global && bound(x.2, x.3) == Some(c))
+}
+
+/// Another command already on `new` where command `i` counts.
+pub fn taken(i: usize, new: Chord) -> Option<usize> {
+    (0..COMMANDS.len()).find(|&j| j != i && COMMANDS[j].4 == COMMANDS[i].4 && bound(COMMANDS[j].2, COMMANDS[j].3) == Some(new))
+}
+
+/// Puts command `i` on `new`; the one that had it is left without a key.
+pub fn assign(i: usize, new: Chord) {
+    let other = taken(i, new);
+    let mut map = map();
+    if let Some(j) = other {
+        map.insert((COMMANDS[j].2, COMMANDS[j].3), Chord { key: KeyCode::Unknown, ..new });
+    }
+    map.insert((COMMANDS[i].2, COMMANDS[i].3), new);
+}
+
+/// Every command back on its first key.
+pub fn reset() {
+    *map() = first();
+}
+
+/// Forget changes that were not kept.
+pub fn restore() {
+    *map() = stored();
+}
+
+/// Keep the changes, in our own KeyMap.xml.
+pub fn save() {
+    let map = map().clone();
+    if map != stored() {
+        let _ = std::fs::create_dir_all(dir());
+        let _ = std::fs::write(dir().join("KeyMap.xml"), write(&map));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_key_map_moves_only_what_it_changes() {
+        let command = |name: &str, key: &str, ctrl: bool| {
+            format!(
+                "<Command><szName>{name}</szName><KeySequence><szKey>{key}</szKey><bShift>false</bShift><bCtrl>{ctrl}</bCtrl></KeySequence></Command>"
+            )
+        };
+        let mut map = read(
+            &[
+                command("BuyTrain", "Y", false),
+                command("CycleGameSpeed", "G", false),
+                command("JumpToCity", "J", true),
+                command("Pause", "K", true),
+            ]
+            .concat(),
+        );
+        assert_eq!(map.len(), 3);
+        let on = |key, held| Chord { key, held };
+        let ctrl = [true, false, false];
+        assert_eq!((map[&(KeyCode::R, false)], map[&(KeyCode::G, true)]), (on(KeyCode::Y, [false; 3]), on(KeyCode::J, ctrl)));
+        assert_eq!(map[&(KeyCode::P, false)], on(KeyCode::K, ctrl), "Ctrl where there was none");
+        map.insert((KeyCode::S, true), on(KeyCode::Period, [false, true, true]));
+        map.insert((KeyCode::T, false), on(KeyCode::Unknown, [false; 3]));
+        assert_eq!(read(&write(&map)), map, "written and read back");
+        for (command, _, id, ctrl, _) in COMMANDS {
+            assert!(name(start(id, ctrl).key).is_some(), "{command}");
+        }
+        let theirs = crate::world::install_dir().join("Assets/Localization/KeyMap_ENU.xml");
+        if let Ok(xml) = std::fs::read_to_string(theirs) {
+            assert!(read(&xml).is_empty(), "the original's own map is our default: {:?}", read(&xml));
+        }
+    }
+
+    #[test]
+    fn keys_are_shown_as_the_original_does() {
+        let of = |key, held| shown(Chord { key, held });
+        assert_eq!(of(KeyCode::G, [true, false, false]).replace(MODIFIER, "Ctrl"), "Ctrl+G");
+        assert_eq!(of(KeyCode::X, [false, true, false]), "Shift_Left+X");
+        assert_eq!(of(KeyCode::Enter, [false, true, true]), "Shift_Left+Alt_Left+Enter");
+        assert_eq!((of(KeyCode::KpAdd, [false; 3]), of(KeyCode::Equal, [false; 3])), ("+".into(), "Equal".into()));
+    }
+
+    #[test]
+    fn mac_list_has_no_keys_of_other_systems() {
+        assert_eq!(list(true).len(), list(false).len());
+        assert!(BEHIND.iter().all(|b| list(false).iter().any(|l| l.1 == b.0)));
+        for (keys, _) in list(true) {
+            assert!(!keys.contains("Ctrl") && !keys.starts_with('F') && !keys.contains("Scroll Lock"), "{keys}");
+        }
+    }
+}

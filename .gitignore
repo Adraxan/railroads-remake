@@ -1,0 +1,22 @@
+# build
+/target/
+**/target/
+# recordings of the original game, kept outside the repository
+/tests/fixtures
+# never commit game files
+*.exe
+*.dll
+*.dmp
+*.SMRailroadsSavedGame
+*.nif
+*.kfm
+*.kf
+*.tga
+*.dds
+*.bik
+*.zip
+*.7z
+# editor / OS
+.vscode/
+.idea/
+Thumbs.db

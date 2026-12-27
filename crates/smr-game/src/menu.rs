@@ -1,0 +1,533 @@
+//! New game screen: scenario (with its map thumbnail), difficulty and rivals.
+
+use crate::{focus, is_mouse_button_pressed, mouse_position, popmenu};
+use macroquad::prelude::*;
+
+use crate::droplist::{self, DropList};
+use crate::pace::next_frame;
+use crate::reel::Reel;
+use crate::reports;
+use crate::tips;
+use crate::ui::{self, Face, Fill};
+use smr_game::goals::Era;
+use smr_game::world;
+use std::path::Path;
+
+pub struct Setup {
+    pub folder: String,
+    pub difficulty: usize,
+    /// Routing Difficulty Level: 0 Easy, 1 Medium.
+    pub routing: u8,
+    pub rivals: usize,
+    /// Start (month, year) and End Year, from the eras.
+    pub start: Option<(u32, u32)>,
+    pub end_year: Option<u32>,
+    /// Randomize landscape, Randomize city locations.
+    pub random: [bool; 2],
+    /// Test mode: unlimited cash (ours).
+    pub unlimited: bool,
+}
+
+struct Entry {
+    folder: String,
+    name: String,
+    thumb: Option<Texture2D>,
+    eras: Vec<Era>,
+    /// szSubtitle of the scenario.
+    subtitle: String,
+    /// szDescription of the scenario.
+    description: String,
+    currency: String,
+}
+
+pub fn thumbnail(install: &Path, folder: &str) -> Option<Texture2D> {
+    let path = smr_game::files::Folder::new(install, &format!("{}/{folder}", world::SCENARIOS))
+        .list()
+        .into_iter()
+        .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with("_thumbnail.dds")))?;
+    let img = smr_game::dds::decode(&std::fs::read(path).ok()?).ok()?;
+    let t = Texture2D::from_rgba8(img.width as u16, img.height as u16, &img.pixels);
+    t.set_filter(FilterMode::Linear);
+    Some(t)
+}
+
+/// The place of a scenario on the list: by its file name,
+/// RRT_Scenario_01 to 07, then the multiplayer ones, MP01 to 08.
+fn order(install: &Path, folder: &str) -> String {
+    let file = world::scenario_file(install, folder).ok();
+    file.and_then(|f| f.file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_default()
+}
+
+/// Room for a line of the description and the objectives (as the lines break in the original).
+const WIDE: f32 = 410.0;
+
+/// The end era after Start Year became that of era `first`: if it ended before that year, the
+/// first that ends after it.
+fn end_for(eras: &[Era], first: usize, last: usize) -> usize {
+    let (Some(start), Some(end)) = (eras.get(first).map(|e| e.begin.1), eras.get(last).map(|e| e.end.1)) else { return last };
+    if end >= start { last } else { eras.iter().position(|e| e.end.1 > start).unwrap_or(last) }
+}
+
+/// The start era after End Year became that of era `last`: if it began after that year, the last
+/// that begins before it.
+fn start_for(eras: &[Era], first: usize, last: usize) -> usize {
+    let (Some(start), Some(end)) = (eras.get(first).map(|e| e.begin.1), eras.get(last).map(|e| e.end.1)) else { return first };
+    if end >= start { first } else { eras.iter().rposition(|e| e.begin.1 < end).unwrap_or(first) }
+}
+
+/// One drop-down of the setup bar.
+#[derive(Clone, Copy, PartialEq)]
+enum Combo {
+    Start,
+    End,
+    Difficulty,
+    Routing,
+    Ai,
+}
+
+/// Scenario Setup (live screenshot of the original, 1920×1080; unscaled, centred): on brushed
+/// grey under a "Scenario Setup" plate, the scenario window (< name > with its years, the
+/// description below), the objectives window, the framed map, the dark controls bar (Start Year,
+/// End Year, Difficulty Level, Routing Difficulty Level, Number of AI Players, two Randomize
+/// boxes) and Ok / Cancel. Last choices are kept like the original's Settings.ini Last*.
+/// The eras chosen last are kept even with Cancel.
+/// `None` = Cancel (back to the main menu).
+pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
+    // the tutorial has a button of its own in the main menu
+    let mut list: Vec<Entry> = world::scenarios(install)
+        .into_iter()
+        .filter(|s| s.0 != "Tutorial")
+        .map(|(folder, name)| {
+            let xml = world::scenario_file(install, &folder).and_then(|f| world::read_xml(&f)).ok();
+            let eras = xml.as_ref().map(|x| smr_game::goals::parse_eras(&x.tree, &[])).unwrap_or_default();
+            let description = xml.as_ref().and_then(|x| x.tree.value("szDescription").map(|s| s.trim().to_string())).unwrap_or_default();
+            let subtitle = xml.as_ref().and_then(|x| x.tree.value("szSubtitle").map(str::to_string)).unwrap_or_default();
+            let currency = xml.as_ref().map(|x| world::currency(&x.tree)).unwrap_or_default();
+            Entry { thumb: thumbnail(install, &folder), eras, subtitle, description, currency, folder, name }
+        })
+        .collect();
+    if list.is_empty() {
+        return None;
+    }
+    list.sort_by_cached_key(|e| order(install, &e.folder));
+    let levels = world::load_difficulties(install);
+    let mut opts = crate::options::Options::load();
+    let mut pick = list.iter().position(|e| e.folder == opts.last_scenario).unwrap_or(0);
+    let mut difficulty = opts.last_difficulty.min(levels.len().saturating_sub(1));
+    let mut routing = opts.last_routing.min(1);
+    let mut rivals = opts.last_ai.min(3);
+    let mut random = [opts.last_land, opts.last_cities];
+    let mut unlimited = false;
+    // era indices of Start Year and End Year; one past the scenario's last era means the first
+    let (mut first, mut last) = (opts.last_start, opts.last_end);
+    let eras = list.get(pick).map_or(&[][..], |e| &e.eras);
+    for era in [&mut first, &mut last] {
+        *era = if *era < eras.len() { *era } else { 0 };
+    }
+    first = start_for(eras, first, last);
+    // the box that the keys go to, and its list
+    let mut held: Option<usize> = None;
+    let mut down = DropList::SHUT;
+    let args: Vec<String> = std::env::args().collect();
+    let shot = args.iter().position(|a| a == "--menu-shot").and_then(|i| args.get(i + 1)).cloned();
+    let mut frame = 0;
+    // rows scrolled away of the description and the objectives
+    let mut rolled = [0usize; 2];
+    loop {
+        let (sw, sh) = (screen_width(), screen_height());
+        let (ox, oy) = (((sw - 1034.0) * 0.5).round(), ((sh - 692.0) * 0.5 + 11.0).round().max(30.0));
+        let at = |x: f32, y: f32, w: f32, h: f32| Rect::new(ox + x, oy + y, w, h);
+        let mouse = Vec2::from(mouse_position());
+        let click = is_mouse_button_pressed(MouseButton::Left);
+        let clicked = |r: Rect| click && r.contains(mouse);
+        // background with a shine down its middle and a riveted frame, title plate
+        clear_background(Color::from_rgba(150, 152, 156, 255));
+        let whole = Rect::new(0.0, 0.0, sw, sh);
+        focus::window(whole, "Scenario Setup");
+        reports::skin(tex, "scenariosetup/scenario_graytile.tga", whole, [3.0; 4], Fill::Tile, WHITE);
+        if let Some(t) = tex.tga("panel_frame.tga") {
+            ui::nine(&t, Rect::new(0.0, 0.0, t.width(), t.height()), whole, [48.0; 4], Fill::None, WHITE);
+        }
+        if let Some(t) = tex.tga("shine_v.tga") {
+            ui::shine(&t, whole);
+        }
+        let wide = (ui::said("Scenario Setup", 14.0, Face::Bold) + 76.0).max(188.0).round();
+        let plate = Rect::new((sw * 0.5 - wide * 0.5).round(), 0.0, wide, 32.0);
+        reports::skin(tex, "scenariosetup/scenario_plate.tga", plate, [33.0, 0.0, 33.0, 0.0], Fill::Tile, WHITE);
+        metal("Scenario Setup", plate.x + plate.w * 0.5, 17.0, 14.0, Face::Bold);
+        let e = &list[pick];
+        smr_game::players::set_currency(&e.currency);
+        let n = e.eras.len();
+        first = first.min(n.saturating_sub(1));
+        last = last.min(n.saturating_sub(1));
+        // no rivals and no eras in Train Table mode; its 0 rivals stay when the level is another
+        // again
+        let train_table = levels.get(difficulty).is_some_and(|l| l.train_table);
+        if train_table {
+            rivals = 0;
+        }
+        // scenario window: < name / years >, description
+        let win = at(2.0, 0.0, 475.0, 288.0);
+        reports::skin(tex, "scenariosetup/scenario_namewin.tga", win, [28.0, 63.0, 28.0, 15.0], Fill::Tile, WHITE);
+        let prev = at(26.0, 7.0, 60.0, 38.0);
+        let next = at(394.0, 7.0, 60.0, 38.0);
+        metal(&e.name, win.x + win.w * 0.5, win.y + 23.0, 22.0, Face::Normal);
+        metal(&e.subtitle, win.x + win.w * 0.5, win.y + 41.0, 14.0, Face::Normal);
+        let desc = at(12.0, 60.0, 450.0, 219.0);
+        let about = reports::wrap(&e.description, WIDE, 14.0, Face::Normal);
+        rolled[0] = ui::scroll(tex, at(446.0, 58.0, 16.0, 221.0), desc, about.len(), 13, rolled[0], mouse);
+        for (i, line) in about.iter().skip(rolled[0]).take(13).enumerate() {
+            ui::soft(line, desc.x + 9.0, desc.y + 14.0 + i as f32 * 16.0, Face::Normal, reports::INK, WHITE);
+        }
+        // objectives of the chosen eras
+        let goals = at(2.0, 295.0, 475.0, 252.0);
+        reports::skin(tex, "scenariosetup/scenario_descriptionwin.tga", goals, [21.0, 21.0, 21.0, 21.0], Fill::Tile, WHITE);
+        let mut rows = Vec::new();
+        for era in e.eras.iter().skip(first).take(last + 1 - first.min(last + 1)) {
+            rows.push(format!("By {}:", era.end.1));
+            for c in &era.conditions {
+                rows.extend(reports::wrap(&format!("- {}", c.text), WIDE, 14.0, Face::Normal));
+            }
+            rows.push(String::new());
+        }
+        rows.pop();
+        //
+        if train_table {
+            rows = vec!["No event conditions in Train Table mode.".into()];
+        } else if rows.is_empty() {
+            rows.push("No Event Conditions".into());
+        }
+        rolled[1] = ui::scroll(tex, at(444.0, 312.0, 16.0, 219.0), goals, rows.len(), 13, rolled[1], mouse);
+        for (i, line) in rows.iter().skip(rolled[1]).take(13).enumerate() {
+            ui::soft(line, goals.x + 21.0, goals.y + 29.0 + i as f32 * 16.0, Face::Normal, reports::INK, WHITE);
+        }
+        // the map
+        let frame_r = at(485.0, 0.0, 549.0, 547.0);
+        reports::skin(tex, "featuretrain/topwindow.tga", frame_r, [51.0; 4], Fill::Tile, WHITE);
+        let map = at(501.0, 16.0, 517.0, 515.0);
+        let any = if random[0] { tex.get("map_random_thumbnail.dds") } else { None };
+        match any.as_ref().or(e.thumb.as_ref()) {
+            Some(t) => {
+                draw_texture_ex(t, map.x, map.y, WHITE, DrawTextureParams { dest_size: Some(vec2(map.w, map.h)), ..Default::default() })
+            }
+            None => draw_rectangle(map.x, map.y, map.w, map.h, DARKGRAY),
+        }
+        // the controls bar
+        let bar = at(0.0, 550.0, 1034.0, 121.0);
+        for (x, w) in [(0.0, 238.0), (238.0, 467.0), (705.0, 329.0)] {
+            reports::skin(
+                tex,
+                "scenariosetup/scenario_darkpanel.tga",
+                Rect::new(bar.x + x, bar.y, w, bar.h),
+                [20.0, 15.0, 20.0, 15.0],
+                Fill::Tile,
+                WHITE,
+            );
+        }
+        for (label, x, y) in [
+            ("Start Year", 76.0, 21.0),
+            ("End Year", 76.0, 78.0),
+            ("Difficulty Level:", 281.0, 21.0),
+            ("Routing Difficulty Level:", 281.0, 78.0),
+            ("Number of AI Players:", 524.0, 21.0),
+        ] {
+            let (x, y) = (bar.x + x, bar.y + y);
+            ui::bright(label, x, y);
+        }
+        let start_years: Vec<String> = e.eras.iter().map(|x| x.begin.1.to_string()).collect();
+        let end_years: Vec<String> = e.eras.iter().map(|x| x.end.1.to_string()).collect();
+        let routes = vec!["Easy".to_string(), "Medium".to_string()];
+        let ais: Vec<String> = (0..=3).map(|i| i.to_string()).collect();
+        let combos = [
+            (Combo::Start, at(77.0, 579.0, 84.0, ui::COMBO), start_years, first),
+            (Combo::End, at(77.0, 636.0, 84.0, ui::COMBO), end_years, last),
+            (Combo::Difficulty, at(282.0, 579.0, 162.0, ui::COMBO), levels.iter().map(|d| d.name.clone()).collect(), difficulty),
+            (Combo::Routing, at(282.0, 636.0, 162.0, ui::COMBO), routes, routing),
+            (Combo::Ai, at(525.0, 579.0, 137.0, ui::COMBO), ais, rivals),
+        ];
+        let live = |k: usize| !(train_table && matches!(combos[k].0, Combo::Start | Combo::End | Combo::Ai));
+        let was_down = held.is_some_and(|k| down.holds(combos[k].1, combos[k].2.len(), mouse));
+        let idle = if was_down { Vec2::NEG_ONE } else { mouse };
+        for (k, (_, r, items, sel)) in combos.iter().enumerate() {
+            let how = if !live(k) {
+                ui::Combo::Off
+            } else if held == Some(k) {
+                down.state(*r, mouse)
+            } else {
+                DropList::SHUT.state(*r, idle)
+            };
+            ui::combo(tex, *r, items.get(*sel).map_or("", String::as_str), how);
+        }
+        // the original's two stand in the middle of the panel, as wide as the longer one
+        let wide =
+            ["Randomize landscape", "Randomize city locations"].map(|s| ui::said(s, 14.0, Face::Normal)).into_iter().fold(0.0, f32::max)
+                + 34.0;
+        let boxes = [("Randomize landscape", 573.0), ("Randomize city locations", 611.0), ("Test mode: unlimited money", 649.0)]
+            .map(|(label, y)| (label, at(705.0 + ((329.0 - wide) * 0.5).round(), y - 15.0, wide.max(207.0), 30.0)));
+        for (k, (label, r)) in boxes.iter().enumerate() {
+            let on = if k == 2 { &mut unlimited } else { &mut random[k] };
+            if !was_down && clicked(*r) {
+                *on = !*on;
+            }
+            ui::check(tex, *r, label, *on, idle);
+        }
+        let cancel = Rect { h: 19.0, ..ui::push_before(ox + 1032.0, oy + 674.0, "Cancel") };
+        let ok = Rect { h: 19.0, ..ui::push_before(cancel.x - 7.0, cancel.y, "Ok") };
+        for (b, l) in [(prev, "<"), (next, ">"), (ok, "Ok"), (cancel, "Cancel")] {
+            ui::button(b, l, idle);
+        }
+        if !was_down {
+            let level = levels.get(difficulty).map_or(tips::NOTHING, tips::difficulty);
+            let told = [tips::START_YEAR, tips::END_YEAR, level, tips::ROUTING[routing].clone(), tips::RIVALS];
+            for (c, tip) in combos.iter().zip(told) {
+                tips::over(c.1, mouse, tip);
+            }
+            for (b, tip) in [
+                (boxes[0].1, tips::RANDOM_LAND),
+                (boxes[1].1, tips::RANDOM_CITIES),
+                (prev, tips::PREVIOUS),
+                (next, tips::NEXT),
+                (ok, tips::LAUNCH),
+                (cancel, tips::TO_MAIN_MENU),
+            ] {
+                tips::over(b, mouse, tip);
+            }
+        }
+        // the drop-down lists
+        if let Some(k) = held {
+            let labels: Vec<&str> = combos[k].2.iter().map(String::as_str).collect();
+            down.draw(tex, combos[k].1, &labels, mouse);
+        }
+        if !was_down {
+            held = droplist::held(&combos.each_ref().map(|c| c.1)).filter(|&k| live(k));
+        }
+        down.focus = held.is_some();
+        if let Some((k, i)) = held.and_then(|k| Some((k, down.update(combos[k].1, combos[k].2.len(), combos[k].3, mouse)?))) {
+            match combos[k].0 {
+                Combo::Start => first = i,
+                Combo::End => last = i,
+                Combo::Difficulty => difficulty = i,
+                Combo::Routing => routing = i,
+                Combo::Ai => rivals = i,
+            }
+            match combos[k].0 {
+                Combo::Start => last = end_for(&e.eras, first, last),
+                Combo::End => first = start_for(&e.eras, first, last),
+                _ => {}
+            }
+        }
+        popmenu::show(tex);
+        tips::show(mouse, tex);
+        if !was_down {
+            let len = list.len();
+            let step = if clicked(prev) || is_key_pressed(KeyCode::Left) {
+                len - 1
+            } else if clicked(next) || is_key_pressed(KeyCode::Right) {
+                1
+            } else {
+                0
+            };
+            if step > 0 {
+                // another scenario: all its eras
+                pick = (pick + step) % len;
+                (first, last, rolled) = (0, list[pick].eras.len().saturating_sub(1), [0; 2]);
+            }
+            let cancelled = clicked(cancel) || is_key_pressed(KeyCode::Escape);
+            if cancelled || clicked(ok) || is_key_pressed(KeyCode::Enter) {
+                (opts.last_start, opts.last_end) = (first, last);
+            }
+            if cancelled {
+                opts.save();
+                return None;
+            }
+            if clicked(ok) || is_key_pressed(KeyCode::Enter) {
+                let e = &list[pick];
+                opts.last_scenario = e.folder.clone();
+                (opts.last_difficulty, opts.last_routing, opts.last_ai) = (difficulty, routing, rivals);
+                (opts.last_land, opts.last_cities) = (random[0], random[1]);
+                opts.save();
+                return Some(Setup {
+                    folder: e.folder.clone(),
+                    difficulty,
+                    routing: routing as u8,
+                    rivals,
+                    start: e.eras.get(first).map(|x| x.begin),
+                    end_year: e.eras.get(last).map(|x| x.end.1),
+                    random,
+                    unlimited,
+                });
+            }
+        }
+        frame += 1;
+        if let Some(p) = &shot
+            && frame == crate::shown_frame(&args)
+        {
+            crate::screen_picture().export_png(p);
+            std::process::exit(0);
+        }
+        next_frame().await;
+    }
+}
+
+/// Dark on the metal, centred at `x`, with the theme's light edge under it.
+fn metal(s: &str, x: f32, y: f32, size: f32, face: Face) {
+    let x = ui::middle(s, size, face, x, 0.0);
+    if face == Face::Bold { ui::soft(s, x, y, face, reports::INK, WHITE) } else { ui::dropped(s, x, y, size, face, reports::INK, WHITE) }
+}
+
+/// What the main menu leads to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Choice {
+    Tutorial,
+    SinglePlayer,
+    LoadGame,
+    Exit,
+}
+
+/// Main menu items (titles and help lines from the original), and whether this game has them.
+const ITEMS: [(&str, &str, bool); 8] = [
+    ("Tutorial", "Start the tutorial, which gives you a brief overview of how to play Railroads!", true),
+    ("Single Player", "Start a single-player game of Railroads!", true),
+    ("Load Game", "Load a previously saved game.", true),
+    ("Multiplayer", "Start a multiplayer game of Railroads!", false),
+    ("Options", "Change your gameplay settings, controls, sound, and video options.", true),
+    ("Hall of Fame", "View your high scores.", true),
+    ("Credits", "See the people who created this fine piece of computer gaming.", true),
+    ("Exit", "Exit to Windows.", true),
+];
+
+/// The main menu over its film: the logo a third of the screen high from 40/768, a
+/// column of eight buttons at (60/1024, 300/768), 41 px apart and all as wide as the longest label
+/// asks for, the version at the bottom left.
+/// Tells whether the film can be seen yet and which button `mouse` is on.
+pub fn page(film: &mut Reel, tex: &mut ui::UiTex, mouse: Vec2) -> (bool, Option<usize>) {
+    let mut seen = film.draw();
+    if !seen && film.ended() {
+        // no such film here: the Hall of Fame's train instead
+        crate::fame::backdrop(tex, "HallOfFame_1024x768.dds");
+        seen = true;
+    }
+    let (sw, sh) = (screen_width(), screen_height());
+    focus::window(Rect::new(0.0, 0.0, sw, sh), "Railroads!");
+    if let Some(t) = tex.get("Logo_MainScreen.dds") {
+        draw_texture_ex(
+            &t,
+            0.0,
+            (sh * 40.0 / 768.0).round(),
+            WHITE,
+            DrawTextureParams { dest_size: Some(vec2(sw, sh / 3.0)), ..Default::default() },
+        );
+    }
+    let wide = ITEMS.iter().map(|i| ui::said(i.0, 22.0, Face::Normal)).fold(0.0, f32::max) + 11.0;
+    let frame = Rect::new((sw * 60.0 / 1024.0).round(), (sh * 300.0 / 768.0).round(), wide + 50.0, 361.0);
+    reports::skin(tex, "featuretrain/topwindow.tga", frame, [51.0; 4], Fill::Tile, WHITE);
+    let mut over = None;
+    for (i, &(title, _, on)) in ITEMS.iter().enumerate() {
+        let r = Rect::new(frame.x + 25.0, frame.y + 24.0 + i as f32 * 41.0, wide, 28.0);
+        ui::push(r, title, 22.0, Face::Normal, on, mouse);
+        tips::over(r, mouse, tips::says(ITEMS[i].1));
+        if r.contains(mouse) {
+            over = Some(i);
+        }
+    }
+    let version = concat!("Version ", env!("CARGO_PKG_VERSION"), " (railroads-re)");
+    ui::bright(version, 20.0, sh - 6.0);
+    (seen, over)
+}
+
+/// The main menu until something is chosen. Its film, a train at a station, goes on under the
+/// windows opened over it and ends with the Hall of Fame, the credits and a game.
+/// `--main-menu-shot <png>` saves it and quits; with `--opening`, `--hall` or `--credits` that screen.
+pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate::sound::MenuSong>, film: &mut Option<Reel>) -> Choice {
+    let args: Vec<String> = std::env::args().collect();
+    let asked = |name: &str| *crate::pace::UNWATCHED && args.iter().any(|a| a == name);
+    let mut opts = crate::options::Options::load();
+    let mut options_open: Option<crate::options::Options> = None;
+    let mut frame = 0;
+    // the click that led here does nothing else
+    let mut fresh = true;
+    if asked("--opening") {
+        crate::reel::opening(install, &opts).await;
+        return Choice::Exit;
+    }
+    if asked("--hall") {
+        crate::fame::hall(tex).await;
+        return Choice::Exit;
+    }
+    if asked("--credits") {
+        crate::fame::credits(install, tex).await;
+        return Choice::Exit;
+    }
+    loop {
+        crate::screen::fill(opts.full_screen && !crate::monkey::on(), opts.window);
+        let mouse = Vec2::from(mouse_position());
+        let reel = film.get_or_insert_with(|| {
+            let film = Reel::new(smr_game::files::file(install, "Assets/Cinematics/RR_Menu.bik"), true, &opts);
+            film.begin();
+            film
+        });
+        let (seen, over) = page(reel, tex, if options_open.is_none() { mouse } else { vec2(-1.0, -1.0) });
+        let picked = over.filter(|&i| ITEMS[i].2 && !fresh && is_mouse_button_pressed(MouseButton::Left));
+        fresh = false;
+        if let Some(snap) = &options_open {
+            if let crate::options::Outcome::Close(keep) = crate::options::update(&mut opts, mouse) {
+                if keep {
+                    opts.save();
+                } else {
+                    opts.restore(snap.clone());
+                }
+                options_open = None;
+            } else {
+                crate::options::draw(&opts, tex, mouse);
+            }
+            if let Some(s) = song {
+                s.set_volume(opts.gains()[crate::sound::MUSIC]);
+            }
+            reel.hear(&opts);
+        }
+        popmenu::show(tex);
+        tips::show(mouse, tex);
+        match picked {
+            Some(0) => return Choice::Tutorial,
+            Some(1) => return Choice::SinglePlayer,
+            Some(2) => return Choice::LoadGame,
+            Some(4) => options_open = Some(opts.open()),
+            Some(5) => {
+                *film = None;
+                crate::fame::hall(tex).await;
+                fresh = true;
+                continue;
+            }
+            Some(6) => {
+                *film = None;
+                crate::fame::credits(install, tex).await;
+                fresh = true;
+                continue;
+            }
+            Some(7) => return Choice::Exit,
+            _ => {}
+        }
+        frame += u32::from(seen);
+        if crate::fame::shot(frame) {
+            return Choice::Exit;
+        }
+        next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_after_the_end_moves_the_other_year() {
+        let eras: Vec<Era> = [(1830, 1860), (1855, 1890), (1890, 1930), (1930, 1970)]
+            .map(|(a, b)| Era { name: String::new(), description: String::new(), begin: (1, a), end: (1, b), conditions: Vec::new() })
+            .into();
+        // eras 1 and 2 meet in 1890, that is no reason to move
+        assert_eq!((end_for(&eras, 2, 1), end_for(&eras, 2, 0), end_for(&eras, 1, 3)), (1, 2, 3));
+        assert_eq!((start_for(&eras, 2, 1), start_for(&eras, 3, 1), start_for(&eras, 0, 2)), (2, 1, 0));
+        // the Tutorial has no eras
+        assert_eq!((end_for(&[], 0, 0), start_for(&[], 0, 0)), (0, 0));
+    }
+}

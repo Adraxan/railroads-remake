@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.webp binary
+*.rgba binary
+vendor/** linguist-vendored
+crates/smr-nif/**/nif.xml linguist-vendored
+Cargo.lock linguist-generated
