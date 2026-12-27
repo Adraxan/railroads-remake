@@ -7,6 +7,7 @@ default-run = "smr-game"
 license.workspace = true
 
 [dependencies]
+sevenz-rust2 = { version = "0.21.1", default-features = false }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 anyhow.workspace = true

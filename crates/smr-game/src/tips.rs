@@ -231,12 +231,13 @@ pub fn remove_car(good: &str) -> Tip {
     made(String::new(), format!("Click to remove {good} car from this stop."))
 }
 
-/// The engine hall: "<", ">", Select, Cancel.
-pub const HALL: [Tip; 4] = [
+/// The engine hall: "<", ">", Select, Cancel, Find... (ours).
+pub const HALL: [Tip; 5] = [
     says("Previous Train"),
     says("Next Train"),
     says("Select this engine to purchase"),
     says("Cancel out of this screen and decline to purchase the engine"),
+    says("Find an engine by name, year, speed, price or profit on this route"),
 ];
 
 /// The scenario setup.

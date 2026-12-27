@@ -55,7 +55,7 @@ pub struct CityType {
 /// The kinds of cities of a scenario, in the order of the original's table: the common
 /// list (Village, Town, City, Metropolis) under the scenario's own, which leaves only its kinds.
 pub fn types(install: &Path, scenario_cities: &Path) -> Result<Vec<CityType>> {
-    let common = read_xml(&crate::files::file(install, "Assets/XML/RRT_Cities.xml"))?.tree;
+    let common = crate::lists::tree(install, "RRT_Cities.xml")?;
     let own = read_xml(scenario_cities)?.tree;
     let mut all: Vec<CityType> = Vec::new();
     let mut listed: Vec<String> = Vec::new();
@@ -98,28 +98,26 @@ pub fn types(install: &Path, scenario_cities: &Path) -> Result<Vec<CityType>> {
 impl CityModels {
     /// Global RRT_Cities.xml, restricted to the models the scenario lists.
     pub fn load(install: &Path, scenario_cities: &Path) -> Result<Self> {
-        let global = read_xml(&crate::files::file(install, "Assets/XML/RRT_Cities.xml"))?;
-        let scenario = read_xml(scenario_cities)?;
+        let common = crate::lists::tree(install, "RRT_Cities.xml")?;
+        let scenario = read_xml(scenario_cities)?.tree;
         // the scenario's file may override it (105 on the European maps)
-        let spacing = [&scenario, &global]
+        let spacing = [&scenario, &common]
             .into_iter()
-            .find_map(|x| x.tree.child("GridSize")?.number::<f32>("BuildingSpacing").ok().flatten())
+            .find_map(|x| x.child("GridSize")?.number::<f32>("BuildingSpacing").ok().flatten())
             .unwrap_or(80.0)
             * CITY_SCALE;
-        let wanted: Vec<String> = scenario
-            .tree
+        let mut wanted: Vec<String> = scenario
             .child("RRTModels")
             .map(|m| m.named("Model").filter_map(|x| x.value("szNifName")).map(str::to_lowercase).collect())
             .unwrap_or_default();
+        if !wanted.is_empty() {
+            // (some players' maps leave out the landmark of a city)
+            wanted.extend(scenario.named("City").filter_map(|c| c.value("szLandmark")).map(str::to_lowercase));
+        }
         let mut models = Vec::new();
-        let known: Vec<&str> = global
-            .tree
-            .child("RRTModels")
-            .context("RRT_Cities.xml: no RRTModels")?
-            .named("Model")
-            .filter_map(|m| m.value("szNifName"))
-            .collect();
-        for m in global.tree.child("RRTModels").context("RRT_Cities.xml: no RRTModels")?.named("Model") {
+        let all = common.child("RRTModels").context("RRT_Cities.xml: no RRTModels")?;
+        let known: Vec<&str> = all.named("Model").filter_map(|m| m.value("szNifName")).collect();
+        for m in all.named("Model") {
             let Some(nif) = m.value("szNifName") else { continue };
             if !wanted.is_empty() && !wanted.contains(&nif.to_lowercase()) {
                 continue;
@@ -547,5 +545,20 @@ mod tests {
                 (3, "Metropolis".into(), large, 0)
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_landmark_need_not_be_among_the_models() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let list = std::env::temp_dir().join(format!("smr-cities-{}.xml", std::process::id()));
+        std::fs::write(&list, "<L><City><szLandmark>StatueofLiberty.nif</szLandmark></City><RRTModels><Model><szNifName>EiffelTower.nif</szNifName></Model></RRTModels></L>").unwrap();
+        let models = CityModels::load(&install, &list).unwrap();
+        std::fs::remove_file(&list).unwrap();
+        let names: Vec<&str> = models.models.iter().map(|m| m.nif.as_str()).collect();
+        assert_eq!((names.len(), names.iter().all(|n| ["StatueofLiberty.nif", "EiffelTower.nif"].contains(n))), (2, true), "{names:?}");
     }
 }

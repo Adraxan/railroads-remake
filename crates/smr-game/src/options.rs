@@ -1,7 +1,7 @@
 //! The options screen (`Options Menu`; sections, titles and help lines from the original). Only
 //! settings this game has: Game (auto save, everyone's floating text, metric), Controls
 //! (scroll speeds), Graphics (window and how much is drawn how well), Sound (mute and volumes),
-//! Alerts and Keyboard. Stored as JSON next to the saves; the original keeps them under the keys
+//! Alerts, Keyboard and Mods. Stored as JSON next to the saves; the original keeps them under the keys
 //! AutosaveEnabled, MasterVolume, …
 
 use crate::droplist::{self, DropList};
@@ -11,6 +11,7 @@ use crate::{enter_pressed, focus, held, hold, is_key_pressed, is_mouse_button_pr
 use crate::{screen, tips, ui};
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
+use smr_game::files::Mod;
 use smr_game::keys::{self, Chord};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +27,8 @@ pub struct Options {
     pub metric: bool,
     pub mouse_scroll: f32,
     pub key_scroll: f32,
+    /// How far the camera goes out: as in the original, twice as far, or until the whole map is seen.
+    pub zoom_out: u8,
     pub full_screen: bool,
     /// Straight to the main menu (the original's SkipOpeningMovies, which only its Settings.ini has).
     pub skip_opening: bool,
@@ -63,6 +66,13 @@ pub struct Options {
     pub last_end: usize,
     pub last_land: bool,
     pub last_cities: bool,
+    pub last_size: u8,
+    /// The rules of the game begun last (ours).
+    pub last_rules: smr_game::rules::Rules,
+    /// What the list of engines shows (ours).
+    pub engines: crate::enginesui::Filter,
+    /// Mods whose switch is not as they come (`files::Mod::id`), in order.
+    pub mods_turned: Vec<String>,
 }
 
 /// As the original starts: it scrolls 500 a second by keys and by the edge, and every
@@ -78,6 +88,7 @@ impl Default for Options {
             metric: false,
             mouse_scroll: 1.0 / 3.0,
             key_scroll: 1.0 / 7.0,
+            zoom_out: 0,
             full_screen: false,
             skip_opening: false,
             skip_era: false,
@@ -105,6 +116,10 @@ impl Default for Options {
             last_end: 0,
             last_land: false,
             last_cities: false,
+            last_size: 0,
+            last_rules: Default::default(),
+            engines: Default::default(),
+            mods_turned: Vec::new(),
         }
     }
 }
@@ -264,7 +279,7 @@ fn samples() -> Vec<i32> {
 }
 
 thread_local! {
-    static UI: std::cell::Cell<State> = const { std::cell::Cell::new(State { tab: 0, typing: None, sel: Sel::new(0, 0), action: 0, hot: false, at_key: false, at: None, list: DropList::SHUT, ask: Ask::Nothing }) };
+    static UI: std::cell::Cell<State> = const { std::cell::Cell::new(State { tab: 0, typing: None, sel: Sel::new(0, 0), action: 0, hot: false, at_key: false, at: None, list: DropList::SHUT, top: 0, away: false, ask: Ask::Nothing }) };
 }
 
 /// The open screen: its section, the text row typed in and what is selected of it, the action chosen, whether its new key is
@@ -280,6 +295,10 @@ struct State {
     at_key: bool,
     at: Option<usize>,
     list: DropList,
+    /// Mods scrolled away.
+    top: usize,
+    /// Another window is in front of the game's.
+    away: bool,
     ask: Ask,
 }
 
@@ -293,6 +312,7 @@ enum Ask {
     /// Keep the window's new size? Else, and after ten seconds, it gets this one back.
     Size((u32, u32), f64),
     Restart,
+    NoFolder,
 }
 
 impl Ask {
@@ -305,6 +325,7 @@ impl Ask {
             Ask::WasReset => ("Game options have been reset to their default values.", &["OK"]),
             Ask::Size(..) => ("Keep this resolution?", &["Yes", "No"]),
             Ask::Restart => ("You must restart the game for this change to take effect.", &["OK"]),
+            Ask::NoFolder => (NO_FOLDER, &["OK"]),
         }
     }
 
@@ -320,7 +341,7 @@ const NAME_LEN: usize = 20;
 
 type Section = (&'static str, &'static [Row]);
 
-const SECTIONS: [Section; 6] = [
+const SECTIONS: [Section; 7] = [
     (
         "Game",
         &[
@@ -352,6 +373,13 @@ const SECTIONS: [Section; 6] = [
         &[
             Row::Slider("Mouse Scroll Speed", "Controls the speed with which the mouse scrolls the map.", |o| &mut o.mouse_scroll),
             Row::Slider("Keyboard Scroll Speed", "Controls the speed with which the cursor keys scroll the map.", |o| &mut o.key_scroll),
+            Row::Choice(
+                "Camera Distance",
+                "Controls how far the camera can be moved away from the map.",
+                |_| names(&["Default", "Far", "Whole Map"]),
+                |o| o.zoom_out.into(),
+                |o, k| o.zoom_out = k as u8,
+            ),
         ],
     ),
     (
@@ -455,8 +483,82 @@ const SECTIONS: [Section; 6] = [
     ),
     // its rows are the commands of the key map
     ("Keyboard", &[]),
+    // and here what mods there are
+    ("Mods", &[]),
 ];
-const KEYBOARD: usize = SECTIONS.len() - 1;
+const KEYBOARD: usize = SECTIONS.len() - 2;
+const MODS: usize = SECTIONS.len() - 1;
+
+static MODS_THERE: std::sync::RwLock<Option<&'static [Mod]>> = std::sync::RwLock::new(None);
+
+/// The mods there were as somebody last looked.
+fn mods() -> &'static [Mod] {
+    let known = *MODS_THERE.read().unwrap();
+    known.unwrap_or_else(look_for_mods)
+}
+
+/// Looks again: the player may have put one into the folder.
+fn look_for_mods() -> &'static [Mod] {
+    let now = smr_game::files::mods(&smr_game::world::install_dir());
+    let mut all = MODS_THERE.write().unwrap();
+    match *all {
+        Some(known) if *known == now[..] => known,
+        // (a list that changed is kept until the end: a few names)
+        _ => all.insert(Vec::leak(now)),
+    }
+}
+
+/// What a window says when the folder for mods does not open.
+pub const NO_FOLDER: &str = "The mods folder could not be opened.";
+/// The button that opens it.
+pub const OPEN_FOLDER: &str = "Open Mods Folder";
+
+/// Opens the folder for the player's own mods and maps in the system's window for files; false when
+/// that fails.
+pub fn open_folder() -> bool {
+    if crate::monkey::on() {
+        return true;
+    }
+    let opened = smr_game::files::own_folder(&smr_game::health::documents()).and_then(|dir| {
+        let windows = std::env::var_os("SystemRoot").map(|r| std::path::PathBuf::from(r).join("explorer.exe"));
+        let program = if cfg!(windows) {
+            windows.unwrap_or_else(|| "explorer.exe".into())
+        } else if cfg!(target_os = "macos") {
+            "/usr/bin/open".into()
+        } else {
+            "xdg-open".into()
+        };
+        std::process::Command::new(program).arg(dir).spawn()
+    });
+    match opened {
+        Ok(mut window) => {
+            std::thread::spawn(move || window.wait());
+            true
+        }
+        Err(e) => {
+            eprintln!("mods folder: {e}");
+            false
+        }
+    }
+}
+
+/// Where that folder is, from the player's home on.
+pub fn folder_told() -> String {
+    let dir = smr_game::health::documents().join("mods");
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    home.and_then(|h| dir.strip_prefix(h).ok().map(std::path::Path::to_path_buf)).unwrap_or(dir).display().to_string()
+}
+
+impl Options {
+    fn uses(&self, m: &Mod) -> bool {
+        m.waits == self.mods_turned.binary_search(&m.id).is_ok()
+    }
+
+    /// The mods the game does without.
+    pub fn mods_off(&self) -> Vec<String> {
+        look_for_mods().iter().filter(|m| !self.uses(m)).map(|m| m.id.clone()).collect()
+    }
+}
 
 /// Is the section open where keys are pressed to be a command's?
 pub fn on_keys() -> bool {
@@ -525,7 +627,11 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
                 check(150.0, 70.0 + field::HEIGHT + 20.0 + (k - 1.0) * (BOX + 20.0), 270.0 + name + more)
             }
         }
-        "Controls" => slider(130.0, 130.0 + k * (LINE + BOX + 100.0), 500.0 + more(630.0)),
+        "Controls" => {
+            let (y, wide) = (130.0 + k * (LINE + BOX + 100.0), 500.0 + more(630.0));
+            // (the list is ours)
+            if i < 2 { slider(130.0, y, wide) } else { list(130.0, y - 50.0, wide) }
+        }
         "Graphics" => {
             let wide = 300.0 + more(700.0) * 0.5;
             let step = LINE + LIST + 20.0;
@@ -575,6 +681,25 @@ fn boxes(o: &Options) -> Vec<Option<(Rect, usize, usize)>> {
     rows().iter().enumerate().map(one).collect()
 }
 
+/// Mods in sight, the place of one of them, and the scroll bar beside them.
+const MODS_SEEN: usize = 8;
+
+fn mod_rect(k: usize) -> Rect {
+    let p = page();
+    Rect::new(p.x + 83.0, p.y + 78.0 + k as f32 * (BOX + 8.0), p.w - 166.0, BOX)
+}
+
+fn mods_bar() -> Rect {
+    let (first, last) = (mod_rect(0), mod_rect(MODS_SEEN - 1));
+    Rect::new(first.x + first.w + 12.0, first.y, 8.0, last.y + last.h - first.y)
+}
+
+/// The button that opens their folder: under them, or up where they would be.
+fn folder_rect() -> Rect {
+    let r = mod_rect(if mods().is_empty() { 0 } else { MODS_SEEN });
+    Rect::new(r.x, r.y + 48.0, ui::push_width(OPEN_FOLDER).ceil() - 6.0, 18.0)
+}
+
 fn slider_track(r: Rect) -> Rect {
     Rect::new(r.x + 9.0, r.y, r.w - 18.0, r.h)
 }
@@ -600,6 +725,13 @@ pub enum Outcome {
 /// Input for the open options screen (`opts` edited in place).
 pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
     let mut ui = UI.get();
+    let front = screen::in_front();
+    if ui.tab == MODS && front && ui.away {
+        // back from the folder, perhaps with something new in it
+        ui.top = ui.top.min(look_for_mods().len().saturating_sub(MODS_SEEN));
+    }
+    ui.away = !front;
+    UI.set(ui);
     let click = is_mouse_button_pressed(MouseButton::Left);
     let enter = enter_pressed();
     let escape = is_key_pressed(KeyCode::Escape);
@@ -708,8 +840,11 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
     ui.hot = false;
     UI.set(ui);
     if let Some(tab) = (0..SECTIONS.len()).find(|&k| tab_rect(k).contains(mouse)) {
+        if tab == MODS {
+            look_for_mods();
+        }
         // the list that was open belongs to the section left behind
-        UI.set(State { tab, at: None, ..ui });
+        UI.set(State { tab, top: 0, at: None, ..ui });
         return Outcome::Stay;
     }
     match (0..BUTTONS.len()).find(|&k| button_rect(k).contains(mouse)) {
@@ -730,6 +865,18 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
     if ui.tab == KEYBOARD {
         UI.set(State { hot: action_rects().1.contains(mouse), ..ui });
     }
+    if ui.tab == MODS && folder_rect().contains(mouse) && !open_folder() {
+        ask(Ask::NoFolder);
+        return Outcome::Stay;
+    }
+    if ui.tab == MODS
+        && let Some((_, m)) = mods().iter().skip(ui.top).take(MODS_SEEN).enumerate().find(|(k, _)| mod_rect(*k).contains(mouse))
+    {
+        match opts.mods_turned.binary_search(&m.id) {
+            Ok(i) => drop(opts.mods_turned.remove(i)),
+            Err(i) => opts.mods_turned.insert(i, m.id.clone()),
+        }
+    }
     if let Some((_, row)) = rows().iter().enumerate().find(|(i, _)| place(*i).1.contains(mouse)) {
         match row {
             Row::Check(_, _, f) => {
@@ -744,12 +891,18 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
 
 /// `--options-tab N`: the section a picture shows, and `--options-list N` the list let down.
 pub fn show_tab(o: &Options, tab: usize, open: Option<usize>) {
-    UI.set(State { tab: tab.min(KEYBOARD), at: open, ..UI.get() });
+    UI.set(State { tab: tab.min(SECTIONS.len() - 1), at: open, ..UI.get() });
     let mut ui = UI.get();
     if let Some((r, all, now)) = open.and_then(|i| boxes(o).get(i).copied().flatten()) {
         ui.list.let_down(r, all, now, Vec2::NEG_ONE);
         UI.set(ui);
     }
+}
+
+/// The screen opens at its mods.
+pub fn show_mods() {
+    look_for_mods();
+    UI.set(State { tab: MODS, top: 0, at: None, ..UI.get() });
 }
 
 /// A line of text whose top is `at`.
@@ -794,6 +947,28 @@ fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
     }
     tips::over(list, mouse, tips::says("Select a keyboard action."));
     tips::over(key, mouse, tips::says("Hold down the keys you want to map to that action."));
+}
+
+fn draw_mods(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
+    let ui = UI.get();
+    let first =
+        if mods().is_empty() { "You have no mods yet." } else { "Changes to these settings will take place when the next game starts." };
+    label(first, vec2(mod_rect(0).x, page().y + 48.0));
+    // names of mods are not words to translate ("Track")
+    let _plain = smr_game::lang::plain();
+    for (k, m) in mods().iter().skip(ui.top).take(MODS_SEEN).enumerate() {
+        let r = mod_rect(k);
+        ui::check(tex, r, &m.title, opts.uses(m), mouse);
+        tips::over(r, mouse, tips::says(&m.about));
+    }
+    if mods().len() > MODS_SEEN {
+        let top = ui::scroll(tex, mods_bar(), page(), mods().len(), MODS_SEEN, ui.top, mouse);
+        UI.set(State { top, ..ui });
+    }
+    let r = folder_rect();
+    label(&format!("Put your mods and maps in this folder: {}", folder_told()), vec2(r.x, r.y - 46.0));
+    label("Unpack mods first. Maps can stay packed (.7z). To play one, click Player Maps in Scenario Setup.", vec2(r.x, r.y - 28.0));
+    ui::button(r, OPEN_FOLDER, mouse);
 }
 
 pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
@@ -843,8 +1018,10 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
     for (k, t) in BUTTONS.iter().enumerate() {
         ui::button(button_rect(k), t, mouse);
     }
-    if ui.tab == KEYBOARD {
-        draw_keyboard(tex, mouse);
+    match ui.tab {
+        KEYBOARD => draw_keyboard(tex, mouse),
+        MODS => draw_mods(opts, tex, mouse),
+        _ => {}
     }
     // the list let down hangs over the rest
     if let Some(i) = ui.at
@@ -860,7 +1037,18 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
 
 #[cfg(test)]
 mod tests {
-    use super::Options;
+    use super::*;
+
+    /// Whether there are mods or not, their page has its place among the others, and what stands on it
+    /// has room.
+    #[test]
+    fn mods_have_a_page_of_their_own() {
+        show_tab(&Options::default(), usize::MAX, None);
+        assert_eq!((UI.get().tab, SECTIONS[MODS].0), (MODS, "Mods"));
+        let folder = folder_told();
+        assert!(folder.ends_with("mods") && !std::path::Path::new(&folder).is_absolute(), "{folder}");
+        UI.set(State { tab: 0, ..UI.get() });
+    }
 
     #[test]
     fn our_old_defaults_become_those_of_the_original() {

@@ -134,13 +134,17 @@ fn joined(common: &XmlElement, own: Option<&XmlElement>) -> Vec<Kind> {
 impl Decor {
     /// Everything stands on the land of `world` as the game begins, or on the water over it.
     pub fn load(install: &Path, own: Option<&Path>, world: &World) -> anyhow::Result<Self> {
-        let common = read_xml(&file(install, COMMON))?.tree;
+        let mut common = read_xml(&file(install, COMMON))?.tree;
+        for more in crate::lists::added(install, "RRT_Decorations.xml").iter().filter_map(|p| read_xml(p).ok()) {
+            common.children.extend(more.tree.children);
+        }
         let own = own.map(read_xml).transpose()?;
         let kinds = joined(&common, own.as_ref().map(|o| &o.tree));
         let mut places = Vec::new();
         for (kind, k) in kinds.iter().enumerate() {
             for &(col, row, turn, scale) in &k.spots {
-                let p = smr_map::city_world_xy_single([col, row], SPACING)?;
+                // (some players' maps have places that are not numbers of this world)
+                let Ok(p) = smr_map::city_world_xy_single([col, row], SPACING) else { continue };
                 places.push(Place {
                     kind,
                     at: [p[0], p[1], world.surface_at(p).0],
@@ -258,6 +262,11 @@ pub struct Scenery {
     there: Vec<There>,
 }
 
+/// Nothing but particles, as the smoke of a volcano.
+pub(crate) fn of_air(nif: &Nif) -> bool {
+    !nif.blocks.iter().any(|b| b.ty == "NiTriShape" || b.ty == "NiTriStrips")
+}
+
 /// A model with what it does: the animations of its states, or what its NIF does by itself.
 fn body(assets: &Assets, kind: &Kind) -> anyhow::Result<Option<Body>> {
     if kind.model.to_lowercase().ends_with(".kfm") {
@@ -265,7 +274,7 @@ fn body(assets: &Assets, kind: &Kind) -> anyhow::Result<Option<Body>> {
         return Ok(Body::load(assets, &kind.model, &events));
     }
     let nif = Nif::parse(&assets.read(&kind.model)?)?;
-    if !nif.blocks.iter().any(|b| b.ty == "NiTriShape" || b.ty == "NiTriStrips") {
+    if of_air(&nif) {
         return Ok(None);
     }
     Ok(Some(Body {

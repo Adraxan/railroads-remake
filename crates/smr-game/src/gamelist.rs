@@ -187,7 +187,7 @@ impl GameList {
                 }
                 Kind::Goods => {
                     let g = &game.world.goods[i];
-                    if let Some(t) = ui::icon_file(&g.name).and_then(|n| tex.get(&format!("icon_{n}_16.tga"))) {
+                    if let Some(t) = tex.get(&g.pictures.tiny) {
                         draw_texture_ex(&t, b.x, b.y, WHITE, DrawTextureParams { dest_size: Some(vec2(16.0, ROW)), ..Default::default() });
                     }
                     ui::caps(&g.name, b.x + 16.0, y, 12.0, Color::from_rgba(g.color[0], g.color[1], g.color[2], 255));

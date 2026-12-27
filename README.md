@@ -16,6 +16,9 @@
 
 </div>
 
+> [!NOTE]
+> This is the `next` branch (Extended). Classic is on [`main`](../../tree/main).
+
 ![A blue steam engine with a coal tender leaves the station of Edirne in 1860](docs/images/train.jpg)
 
 <p align="center">
@@ -81,7 +84,7 @@ The downloads are not signed, so Windows and macOS show a warning the first time
 click](docs/getting-the-game-data.md#first-start). On a Mac you also need the files from the Windows version: [how to
 get them](docs/getting-the-game-data.md#macos).
 
-Your original game files are never changed. Saves and options are in `Documents/railroads-re` in your user folder, even
+Your original game files are never changed. Saves and options are in `Documents/railroads-re-experimental` in your user folder, even
 if OneDrive has moved your *Documents*.
 
 | Key | Action | Key | Action |
@@ -92,6 +95,15 @@ if OneDrive has moved your *Documents*.
 
 Press `Ctrl`+`/` in the game to see all keys. On a Mac, use `Cmd` instead of `Ctrl`. Full list:
 [Controls](docs/controls.md).
+
+## Mods and custom maps
+
+1. Click *Mods & Maps* in the main menu, then *Open Mods Folder*.
+2. Put mods in the folder as unpacked folders and custom maps as `.7z` files, then go back to the game.
+3. Turn mods on or off in the list before you start a game. To play a custom map, start a new game and click
+   *Player Maps*.
+
+No mods or custom maps are included.
 
 ## Building from source
 
@@ -111,7 +123,7 @@ rest, which need the original game with patch 1.1.
 ## Reporting bugs
 
 Press `Ctrl`+`B` in the game, click the problem and describe it. This saves a folder with a screenshot, your comment, a
-log and a save in `Documents/railroads-re/reports`. Nothing is sent automatically. Attach what is useful to a [new
+log and a save in `Documents/railroads-re-experimental/reports`. Nothing is sent automatically. Attach what is useful to a [new
 issue](../../issues/new/choose), but please don't upload files from the original game.
 
 ## Contributing

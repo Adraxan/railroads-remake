@@ -31,6 +31,10 @@ pub struct Body {
 impl Body {
     pub fn load(assets: &Assets, kfm: &str, events: &[i32]) -> Option<Self> {
         let say = |e: anyhow::Error| eprintln!("{kfm}: {e:#}");
+        if crate::assets::plain(kfm) {
+            let model = Model::load(assets, kfm).map_err(say).ok()?;
+            return Some(Self { nif: kfm.to_string(), model, acts: events.iter().map(|_| None).collect(), passes: HashMap::new() });
+        }
         let k = assets.read(kfm).and_then(|b| smr_animation::decode_kfm(&b)).map_err(say).ok()?;
         let file = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
         let nif = file(&k.nif_file_name);

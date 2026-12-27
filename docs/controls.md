@@ -45,8 +45,9 @@ it, how long and steep it is and its top speed. You can also sell your own track
 | `F9` / `F12` | Quick save / quick load |
 | `F8` | Sound |
 | `Ctrl`+`O` | Options |
-| `Print Screen` | Save a screenshot to `Documents/railroads-re/ScreenShots` (not on a Mac) |
-| `F10` | Track laying and rival rules: original (default) or modified *(new)* |
+| `Print Screen` | Save a screenshot to `Documents/railroads-re-experimental/ScreenShots` (not on a Mac) |
+| `F10` | Track laying rules: original (default) or modified *(new)* |
+| `Ctrl`+`R` | Change the game rules *(new)* |
 | `Ctrl`+`B` | Write a bug report *(new)* |
 | `F11` | Debug panel; a second press shows blocks, nodes and routes *(new)* |
 
@@ -71,5 +72,5 @@ The function keys also work with `fn`. `Cmd`+`Q` quits and asks first if you are
 
 Open the options (`Ctrl`+`O`), choose the *Keyboard* tab, click an action and press the new key.
 
-Your keys are saved in `Documents/railroads-re/KeyMap.xml`, in the same format as the original game. Press `Ctrl`+`/`
+Your keys are saved in `Documents/railroads-re-experimental/KeyMap.xml`, in the same format as the original game. Press `Ctrl`+`/`
 to see them.

@@ -38,6 +38,9 @@ impl Assets {
     pub fn open(install: &Path) -> Result<Self> {
         let mut archives = Vec::new();
         let mut index = HashMap::new();
+        if let Some(map) = crate::files::map(install) {
+            index.extend(map.files().map(|(name, p)| (name.to_string(), Source::Loose(p.to_path_buf()))));
+        }
         // the strongest folder first: its loose files, then its archives (of updates the newest)
         for root in crate::files::Folder::new(install, "Assets").all() {
             let mut files = Vec::new();
@@ -51,7 +54,14 @@ impl Assets {
                 own.insert(base_name(&p.to_string_lossy()), Source::Loose(p));
             }
             for p in packs {
-                let a = FpkArchive::open(&p)?;
+                let a = match FpkArchive::open(&p) {
+                    Ok(a) => a,
+                    Err(e) if root.starts_with(crate::files::base(install)) => return Err(e),
+                    Err(e) => {
+                        eprintln!("{}: {e:#}", p.display());
+                        continue;
+                    }
+                };
                 for (k, e) in a.entries.iter().enumerate() {
                     own.entry(base_name(&e.name)).or_insert(Source::Packed(archives.len(), k));
                 }
@@ -65,9 +75,12 @@ impl Assets {
     }
 
     /// NIF named by a KFM; tries `name.kfm` and then `name_v1.kfm` (car KFMs are versioned).
+    /// The lists of players' maps also name a NIF itself.
     pub fn kfm_nif(&self, kfm: &str) -> Option<String> {
-        let stem = kfm.strip_suffix(".kfm").or_else(|| kfm.strip_suffix(".Kfm")).or_else(|| kfm.strip_suffix(".KFM")).unwrap_or(kfm);
-        [kfm.to_string(), format!("{stem}_v1.kfm")]
+        if plain(kfm) {
+            return self.contains(kfm).then(|| kfm.to_string());
+        }
+        [kfm.to_string(), format!("{}_v1.kfm", stem(kfm))]
             .iter()
             .find_map(|n| self.read(n).ok().and_then(|b| kfm_model(&b)))
             .filter(|n| self.contains(n))
@@ -89,6 +102,20 @@ impl Assets {
         let mut v: Vec<&str> = self.index.keys().filter(|k| k.ends_with(ext)).map(String::as_str).collect();
         v.sort();
         v
+    }
+}
+
+/// A model named without a KFM: it has no animations.
+pub fn plain(model: &str) -> bool {
+    model.to_lowercase().ends_with(".nif")
+}
+
+/// A model's name without its `.kfm` (or `.nif`).
+pub fn stem(model: &str) -> &str {
+    let end = model.len().saturating_sub(4);
+    match model.get(end..) {
+        Some(e) if e.eq_ignore_ascii_case(".kfm") || e.eq_ignore_ascii_case(".nif") => &model[..end],
+        _ => model,
     }
 }
 
@@ -173,7 +200,7 @@ mod engine_model_check {
         let w = World::load_us_east(&install).unwrap();
         for e in &w.engines {
             let nif = a.kfm_nif(&e.kfm);
-            let stem = e.kfm.trim_end_matches(".kfm").trim_end_matches(".KFM").to_lowercase();
+            let stem = stem(&e.kfm).to_lowercase();
             let kfs: Vec<&str> = a.names_with(".kf").into_iter().filter(|n| n.to_lowercase().starts_with(&stem)).collect();
             eprintln!("{} {} {:?} tender {:?} -> {nif:?} {kfs:?}", e.name, e.year, e.kfm, e.tender);
             assert!(nif.is_some(), "{}", e.name);

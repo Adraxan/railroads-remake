@@ -211,7 +211,7 @@ pub fn pointer() -> Option<([f32; 2], [f32; 2])> {
 /// The edges of the window the pointer is at or past, right and down: -1, 0 or 1 each
 /// (in a window the map scrolls on while the pointer is outside).
 pub fn edges() -> [f32; 2] {
-    let Some((at, size)) = pointer() else { return [0.0; 2] };
+    let Some((at, size)) = pointer().filter(|_| !*crate::script::ON) else { return [0.0; 2] };
     [0, 1].map(|k| {
         if at[k] < 1.0 {
             -1.0

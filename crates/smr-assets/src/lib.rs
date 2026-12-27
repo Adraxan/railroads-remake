@@ -83,7 +83,9 @@ pub fn read_directory<R: Read + Seek>(input: &mut R) -> Result<(u64, u64, Vec<Ar
         entries.push(ArchiveEntry { name, timestamp: u64::from_le_bytes(timestamp), size: payload_size, offset });
     }
     let mut end = table_end;
-    for entry in &entries {
+    let mut places = std::collections::HashSet::new();
+    // (several names may stand for one payload)
+    for entry in entries.iter().filter(|e| places.insert((e.offset, e.size))) {
         ensure!(u64::from(entry.offset) >= end, "FPK payloads overlap or enter directory");
         end = u64::from(entry.offset) + u64::from(entry.size);
     }

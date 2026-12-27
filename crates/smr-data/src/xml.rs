@@ -31,8 +31,14 @@ impl XmlElement {
     pub fn child(&self, name: &str) -> Option<&Self> {
         self.children.iter().find(|n| n.name == name)
     }
+    /// What a field says: all the text in it (MSXML), also that of an element inside:
+    /// players wrote `<szTenderCar><szName>…</szName></szTenderCar>`.
     pub fn value(&self, name: &str) -> Option<&str> {
-        self.child(name).map(|n| n.text.trim())
+        let mut field = self.child(name)?;
+        while let ("", [inside]) = (field.text.trim(), &field.children[..]) {
+            field = inside;
+        }
+        Some(field.text.trim())
     }
     pub fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Self> {
         self.children.iter().filter(move |n| n.name == name)

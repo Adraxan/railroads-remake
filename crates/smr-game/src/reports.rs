@@ -51,6 +51,8 @@ enum Hit {
     Tab(Tab),
     Close,
     Player(usize),
+    /// The next cards of the Competition page, or the ones before.
+    Cards(bool),
     Sort(usize),
     Train(usize),
     Good(Option<usize>),
@@ -75,6 +77,10 @@ pub struct Reports {
     /// Pixels rolled away of the open page's list, and where the rest is seen.
     scroll: usize,
     room: Rect,
+    /// The same of a table under it.
+    low: usize,
+    /// The first good in the key of the Goods chart.
+    key: usize,
     /// The screen as the pages see it, 1024×768 at least, and what it is drawn at.
     size: Vec2,
     scale: f32,
@@ -133,6 +139,15 @@ impl Style {
     fn wide(self, s: &str) -> f32 {
         said(s, self.0, self.1) + if self.2 { 2.0 } else { 0.0 }
     }
+}
+
+/// The colour a railroad's name has on the light pages: the original's four as they are, a light one
+/// of the other rivals (ours) dark enough to be read.
+fn written(p: usize) -> Color {
+    let c = ui::owner_color(p);
+    let light = 0.3 * c.r + 0.59 * c.g + 0.11 * c.b;
+    let k = if p < 4 { 1.0 } else { (0.5 / light).min(1.0) };
+    Color::new(c.r * k, c.g * k, c.b * k, 1.0)
 }
 
 /// `s` in the line that begins at `top`.
@@ -570,11 +585,12 @@ impl Reports {
     pub fn click(&mut self, m: Vec2) -> Option<Option<Ask>> {
         let m = m / self.scale;
         let hit = self.hits.iter().rev().find(|h| h.0.contains(m))?.1;
-        let button = matches!(hit, Hit::Tab(_) | Hit::Close | Hit::Sort(_));
+        let button = matches!(hit, Hit::Tab(_) | Hit::Close | Hit::Sort(_) | Hit::Cards(_));
         match hit {
             Hit::Tab(t) => self.show(Some(t)),
             Hit::Close => self.show(None),
             Hit::Player(p) => self.player = p,
+            Hit::Cards(next) => self.scroll = if next { self.scroll + 1 } else { self.scroll.saturating_sub(1) },
             // the largest first, a second click turns them round
             Hit::Sort(k) => self.sort_by((k, self.sort == (k, false))),
             Hit::Train(i) => self.train = Some(i),
@@ -781,8 +797,10 @@ impl Reports {
         if !live.contains(&self.player) {
             self.player = 0;
         }
+        // more railroads than the original has (ours) get smaller faces, the names beside them
         let cards = Rect::new(28.0, 140.0, 200.0, h - 160.0);
-        for (k, b) in self.rolled(tex, cards, 145.0, live.len(), mouse) {
+        let tall = (cards.h / live.len() as f32).floor().min(145.0);
+        for (k, b) in self.rolled(tex, cards, tall, live.len(), mouse) {
             let p = live[k];
             let over = self.row(b, Hit::Player(p), mouse);
             entry(
@@ -796,15 +814,33 @@ impl Reports {
                     0
                 },
             );
-            portrait(game, tex, p, 0, Rect::new(b.x + 8.0, b.y + 14.0, b.w - 17.0, 92.0));
-            line(&game.players[p].name, b.x + 8.0, b.y + 114.0, LIST, INK, At::Left);
+            let name = &game.players[p].name;
+            if tall >= 145.0 {
+                portrait(game, tex, p, 0, Rect::new(b.x + 8.0, b.y + 14.0, b.w - 17.0, 92.0));
+                line(name, b.x + 8.0, b.y + 114.0, LIST, INK, At::Left);
+            } else {
+                let face = ((tall - 12.0) * 2.0).min(90.0);
+                portrait(game, tex, p, 0, Rect::new(b.x + 7.0, b.y + 6.0, face, face * 0.5));
+                for (i, part) in wrap(name, 178.0 - face, SMALL.0, Face::Normal).iter().take(2).enumerate() {
+                    line(part, b.x + face + 13.0, b.y + 7.0 + i as f32 * 16.0, SMALL, INK, At::Left);
+                }
+            }
         }
         self.clip(None);
         bevel(tex, Rect::new(228.0, 140.0, w - 256.0, 46.0));
         line(&game.players[self.player].name, 244.0, 150.0, LARGE, INK, At::Left);
         // the table in its frame
         skin(tex, "report/competition/CS_light_frame.tga", Rect::new(228.0, 186.0, w - 256.0, h - 214.0), [59.0; 4], Fill::Tile, WHITE);
-        let t = Rect::new(240.0, 198.0, w - 280.0, h - 238.0);
+        let mut t = Rect::new(240.0, 198.0, w - 280.0, h - 238.0);
+        // (a player's map may have 32 goods: what does not fit goes by)
+        let over = ((277.0 + game.world.goods.len() as f32 * 16.0 - t.h) / 16.0).ceil().max(0.0) as usize;
+        if over > 0 {
+            let seen = (t.h / 16.0) as usize;
+            self.scroll = ui::scroll(tex, Rect::new(t.x + t.w - 16.0, t.y, 16.0, t.h), t, seen + over, seen, self.scroll, mouse);
+            t.w -= 16.0;
+        } else {
+            self.scroll = 0;
+        }
         const NAMES: f32 = 200.0;
         let col = (t.w - NAMES) / 4.0;
         draw_rectangle(t.x, t.y, t.w, t.h, Color::from_rgba(254, 254, 254, 255));
@@ -835,7 +871,8 @@ impl Reports {
             );
             *y += 9.0;
         };
-        let mut y = t.y + 4.0;
+        self.clip(Some(t));
+        let mut y = t.y + 4.0 - self.scroll as f32 * 16.0;
         let year = |k: u32| now.saturating_sub(k).to_string();
         row("Revenues:", ["This Year".into(), year(1), year(2), "Lifetime".into()], 3, &mut y, LARGE);
         // what the goods brought, then the railroad's own industries
@@ -861,6 +898,7 @@ impl Reports {
         bar(tex, &mut y);
         (0..4).for_each(|k| profit[k] += sum[k]);
         row("Total Profit:", profit.map(money), 2, &mut y, LARGE);
+        self.clip(None);
     }
 
     fn competition(&mut self, game: &Game, tex: &mut UiTex, opts: &Options, mouse: Vec2) {
@@ -870,13 +908,30 @@ impl Reports {
         let mut ranked = live.clone();
         live.sort_by_key(|&p| p != game.actor);
         ranked.sort_by_key(|&p| -game.net_worth(p));
+        // four at a time; the wheel and two buttons go through more of them (ours)
+        const FIT: usize = 4;
+        let (count, more) = (live.len(), live.len().saturating_sub(FIT));
+        let steps = if crate::focus::has_wheel() { crate::pace::wheel_steps(1) } else { 0 };
+        self.scroll = (self.scroll as i32 - steps).clamp(0, more as i32) as usize;
+        let from = self.scroll;
+        live = live.into_iter().skip(from).take(FIT).collect();
         plate(tex, Rect::new(8.0, 44.0, w - 16.0, 720.0), false);
         // the cards; two stand in the middle
         const CARD: f32 = 248.0;
-        let left = if live.len() == 2 { ((w - 16.0 - 2.0 * CARD) * 0.5).floor() } else { 0.0 };
+        let cards = live.len() as f32 * CARD;
+        let left = if live.len() == 2 { ((w - 16.0 - cards) * 0.5).floor() } else { 0.0 };
         for (k, &p) in live.iter().enumerate() {
-            let place = (live.len() > 1).then(|| ranked.iter().position(|&q| q == p).unwrap_or(9));
+            let place = (count > 1).then(|| ranked.iter().position(|&q| q == p).unwrap_or(9));
             self.card(game, tex, p, place, 16.0 + left + k as f32 * CARD, mouse);
+        }
+        for (b, l, on, next) in [
+            (Rect::new(8.0, 200.0, 18.0, 56.0), "<", from > 0, false),
+            (Rect::new(10.0 + cards, 200.0, 18.0, 56.0), ">", from < more, true),
+        ] {
+            if on {
+                ui::button(b, l, mouse);
+                self.hits.push((b, Hit::Cards(next)));
+            }
         }
         // the prices of a share and the figures
         plate(tex, Rect::new(16.0, 413.0, w - 32.0, 343.0), false);
@@ -932,7 +987,7 @@ impl Reports {
         let right = |k: usize| x + (WIDE * (k + 2) as f32 / (who.len() + 1) as f32).ceil();
         line("Railroad", x, y, MEDIUM, INK, At::Left);
         for (k, &p) in who.iter().enumerate() {
-            line(&game.players[p].name, right(k), y, LIST, ui::owner_color(p), At::Right);
+            line(&game.players[p].name, right(k), y, LIST, written(p), At::Right);
         }
         thin(tex, x, y + 18.0, WIDE);
         let rows = ["Cash", "Net Worth", "Ann. Profits", "Track", "# of Trains", "Stock"];
@@ -1273,12 +1328,12 @@ impl Reports {
         self.list(tex, &rows, Some(self.good.map_or(0, |g| g + 1)), mouse);
         match self.good {
             Some(g) => self.good_page(game, tex, g),
-            None => self.goods_overview(game, tex),
+            None => self.goods_overview(game, tex, mouse),
         }
     }
 
     /// The prices of all the goods and who ships them (chart).
-    fn goods_overview(&self, game: &Game, tex: &mut UiTex) {
+    fn goods_overview(&mut self, game: &Game, tex: &mut UiTex, mouse: Vec2) {
         let Vec2 { x: w, y: h } = self.size;
         let o = chart_frame(tex, 228.0 + ((w - 256.0 - 624.0) * 0.5).floor(), 148.0, 600.0, 300.0);
         draw_rectangle(o.x, o.y, 600.0, 300.0, Color::from_rgba(238, 238, 238, 120));
@@ -1294,7 +1349,11 @@ impl Reports {
         let years = prices.iter().map(Vec::len).max().unwrap_or(0) as f32;
         let top = prices.iter().flatten().copied().fold(0.0, f32::max);
         let widest = shown.iter().map(|&g| said(&game.world.goods[g].name, KEY, Face::Sans)).fold(0.0, f32::max);
-        let key = Rect::new(o.x + 589.0 - 35.0 - widest.round(), o.y + 40.0, 35.0 + widest.round(), shown.len() as f32 * 17.0 + 17.0);
+        // (more goods than the original's maps have go by)
+        const ROWS: usize = 14;
+        let more = shown.len() > ROWS;
+        let wide = 35.0 + widest.round() + if more { 16.0 } else { 0.0 };
+        let key = Rect::new(o.x + 589.0 - wide, o.y + 40.0, wide, shown.len().min(ROWS) as f32 * 17.0 + 17.0);
         let c = Chart {
             plot: Rect::new(o.x + 60.0, o.y + 40.0, key.x - o.x - 70.0, 200.0),
             x: scale(0.0, years.max(1.0), key.x - o.x - 70.0, YEARS),
@@ -1307,7 +1366,13 @@ impl Reports {
         }
         put("Goods", o.x + 300.0, o.y + 19.0, 29.0, Face::Sans, BLACK, At::Mid);
         draw_rectangle_lines(key.x, key.y, key.w, key.h, 2.0, BLACK);
-        for (k, &g) in shown.iter().enumerate() {
+        self.key = if more {
+            let bar = Rect::new(key.x + key.w - 17.0, key.y + 1.0, 16.0, key.h - 2.0);
+            ui::scroll(tex, bar, Rect::new(o.x, o.y, 600.0, 300.0), shown.len(), ROWS, self.key, mouse)
+        } else {
+            0
+        };
+        for (k, &g) in shown.iter().skip(self.key).take(ROWS).enumerate() {
             let y = key.y + 17.0 + k as f32 * 17.0;
             swatch(key.x + 10.0, y, color(g));
             put(&game.world.goods[g].name, key.x + 25.0, y, KEY, Face::Sans, BLACK, At::Left);
@@ -1319,15 +1384,28 @@ impl Reports {
         line("Price", x[0] + 4.0, 492.0, LARGE, INK, At::Left);
         line("Industry Leaders", x[1], 492.0, LARGE, INK, At::Left);
         thin(tex, r.x + 32.0, 517.0, r.w - 64.0);
+        let room = ((r.y + r.h - 532.0) / 16.0) as usize;
+        let fit = if shown.len() > room.max(14) { room } else { shown.len() };
+        self.low = if shown.len() > fit {
+            let bar = Rect::new(r.x + r.w - 22.0, 522.0, 16.0, r.y + r.h - 528.0);
+            ui::scroll(tex, bar, r, shown.len(), fit, self.low, mouse)
+        } else {
+            0
+        };
+        let end = r.x + r.w - if shown.len() > fit { 26.0 } else { 10.0 };
         self.clip(Some(Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, r.h - 16.0)));
-        for (k, &g) in shown.iter().enumerate() {
+        for (k, &g) in shown.iter().skip(self.low).take(fit).enumerate() {
             let y = 524.0 + k as f32 * 16.0;
             line(&game.world.goods[g].name, x[0] - 4.0, y, SMALL, INK, At::Right);
             line(&money(game.car_price(g) as i64), x[0] + 4.0, y, SMALL, INK, At::Left);
             let mut x = x[1];
             for (p, part) in game.leaders(g) {
                 let s = format!("{} {part}%", game.players[p].name);
-                line(&s, x, y, SMALL, ui::owner_color(p), At::Left);
+                // (of ten rivals the smallest shares find no room)
+                if game.players.len() > 4 && x + SMALL.wide(&s) > end {
+                    break;
+                }
+                line(&s, x, y, SMALL, written(p), At::Left);
                 x += SMALL.wide(&s) + 16.0;
             }
         }
@@ -1344,8 +1422,8 @@ impl Reports {
         // the picture and the name share the room left over, each in the middle of its part
         let named = LARGE.wide(&good.name);
         let first = 90.0 + ((r.w - 90.0 - named) * 0.5).ceil().max(0.0);
-        if let Some(n) = ui::icon_file(&good.name) {
-            icon(tex, &format!("icon_{n}_64.tga"), r.x + 18.0 + ((first - 26.0) * 0.5).floor() - 32.0, r.y + 8.0);
+        if !good.pictures.large.is_empty() {
+            icon(tex, &good.pictures.large, r.x + 18.0 + ((first - 26.0) * 0.5).floor() - 32.0, r.y + 8.0);
         }
         line(&good.name, r.x + (first + r.w) * 0.5, r.y + 27.0, LARGE, INK, At::Mid);
         thin(tex, r.x + 20.0, r.y + 80.0, r.w - 40.0);
@@ -1353,10 +1431,12 @@ impl Reports {
         line("Price:", mid, r.y + 85.0, MEDIUM, INK, At::Right);
         line(&money(game.car_price(g) as i64), mid + 8.0, r.y + 85.0, MEDIUM, INK, At::Left);
         thin(tex, r.x + 20.0, r.y + 103.0, r.w - 40.0);
-        for (k, (p, part)) in game.leaders(g).iter().enumerate() {
-            let y = r.y + 110.0 + k as f32 * 18.0;
+        let leaders = game.leaders(g);
+        let tall = ((r.h - 118.0) / leaders.len().max(1) as f32).floor().min(18.0);
+        for (k, (p, part)) in leaders.iter().enumerate() {
+            let y = r.y + 110.0 + k as f32 * tall;
             line(&format!("{part}%"), mid - 4.0, y, MEDIUM, INK, At::Right);
-            line(&game.players[*p].name, mid + 4.0, y, MEDIUM, ui::owner_color(*p), At::Left);
+            line(&game.players[*p].name, mid + 4.0, y, MEDIUM, written(*p), At::Left);
         }
         let o = chart_frame(tex, w - 376.0, 144.0, 320.0, 250.0);
         let parts: Vec<(String, Color, u32)> = (0..game.players.len())
@@ -1484,7 +1564,7 @@ impl Reports {
             line("No patents have become available yet.", 243.0, 155.0, MEDIUM, INK, At::Left);
             return;
         };
-        let owner = |a: &Held| if let Held::By(p, _) = a { ui::owner_color(*p) } else { INK };
+        let owner = |a: &Held| if let Held::By(p, _) = a { written(*p) } else { INK };
         let rows: Vec<_> = all.iter().map(|a| (game.world.patents[a.0].name.clone(), owner(&a.1), Hit::Patent(a.0))).collect();
         self.list(tex, &rows, Some(at).filter(|_| rows.len() > 1), mouse);
         let patent = &game.world.patents[all[at].0];
@@ -1506,7 +1586,7 @@ impl Reports {
         };
         if let Some((before, p)) = owner {
             part(before, INK);
-            part(&game.players[p].name, ui::owner_color(p));
+            part(&game.players[p].name, written(p));
         }
         part(rest, INK);
         if let Held::By(_, months) = all[at].1 {
@@ -1535,36 +1615,20 @@ pub fn clip(r: Option<Rect>) {
 
 /// A car of `good` seen from the side (`BitmapCar`).
 pub fn car(game: &Game, tex: &mut UiTex, good: usize, x: f32, y: f32) {
-    let Some(g) = game.world.goods.get(good) else { return };
-    if let Some(t) = tex.get("CarIconSideViews.tga") {
-        draw_texture_ex(
-            &t,
-            x,
-            y,
-            WHITE,
-            DrawTextureParams {
-                source: Some(Rect::new(g.car_icon[0], g.car_icon[1], 32.0, 16.0)),
-                dest_size: Some(vec2(32.0, 16.0)),
-                ..Default::default()
-            },
-        );
-    }
+    car_in(game, tex, good, false, Rect::new(x, y, 32.0, 16.0));
 }
 
 /// The same in a place of its own; an empty car has its own picture (`BitmapCarEmpty`).
 pub fn car_in(game: &Game, tex: &mut UiTex, good: usize, empty: bool, to: Rect) {
     let Some(g) = game.world.goods.get(good) else { return };
-    if let Some(t) = tex.get(if empty { "CarIconSideViewsEmpty.tga" } else { "CarIconSideViews.tga" }) {
+    let (file, [x, y]) = &g.pictures.cars[usize::from(empty)];
+    if let Some(t) = tex.get(file) {
         draw_texture_ex(
             &t,
             to.x,
             to.y,
             WHITE,
-            DrawTextureParams {
-                source: Some(Rect::new(g.car_icon[0], g.car_icon[1], 32.0, 16.0)),
-                dest_size: Some(vec2(to.w, to.h)),
-                ..Default::default()
-            },
+            DrawTextureParams { source: Some(Rect::new(*x, *y, 32.0, 16.0)), dest_size: Some(vec2(to.w, to.h)), ..Default::default() },
         );
     }
 }

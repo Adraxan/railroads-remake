@@ -13,7 +13,7 @@ use crate::network::{Clearance, Curve, Grid, Network, Serves, nearest_point};
 use crate::stands::BRIDGE_HIDDEN;
 use crate::structures::Span;
 use crate::terrain_mat::{CITY_LEFT, CITY_STONE, MATERIALS};
-use crate::world::{City, GRID, SPACING, World, world_to_grid};
+use crate::world::{City, SPACING, World};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, SQRT_2};
@@ -52,7 +52,8 @@ fn footings(install: &Path, world: &World) -> Result<HashMap<String, Footing>> {
     };
     let of = |d: &Depot| {
         let maker = if d.create.is_empty() { &d.kfm } else { &d.create };
-        Footing { raised: [area(maker, false), area(maker, true)], standing: area(&d.kfm, true) }
+        let own = |a: Area| a.map(|v| v * d.scale.abs());
+        Footing { raised: [own(area(maker, false)), own(area(maker, true))], standing: own(area(&d.kfm, true)) }
     };
     Ok(world.depots.all().filter(|d| !d.annex).map(|d| (d.name.clone(), of(d))).collect())
 }
@@ -264,6 +265,11 @@ impl Towns {
         Ok(out)
     }
 
+    /// How many buildings stand in city `c`.
+    pub fn houses(&self, c: usize) -> usize {
+        self.list[c].placed.len()
+    }
+
     /// Track was laid, by the player or by a rival.
     pub fn laid(&mut self, curve: &Curve, spans: &[Span], player: bool) {
         self.news.push(News::Laid(curve.clone(), spans.to_vec(), player));
@@ -391,7 +397,7 @@ impl Towns {
                 let heights = town.plot.slopes(&self.heights, &world.source);
                 let steep = STEEP.to_radians().cos();
                 town.plot.ground =
-                    town.plot.cells.iter().map(|&p| world.near_shore(p, SPACING) || World::facing_over(heights, p)[2] < steep).collect();
+                    town.plot.cells.iter().map(|&p| world.near_shore(p, SPACING) || world.facing_over(heights, p)[2] < steep).collect();
             }
             let mut taken = town.plot.taken();
             for (t, &p) in taken.iter_mut().zip(&town.plot.cells) {
@@ -443,7 +449,7 @@ impl Towns {
         let Town { plot, paved, .. } = &mut self.list[i];
         let built = |k: usize| taken[k] && !plot.ground[k] && !plot.track[k];
         let mut rect = None;
-        let last = GRID as i64 - 1;
+        let last = world.grid as i64 - 1;
         for (k, &p) in plot.cells.iter().enumerate() {
             let material = match (built(k), paved[k]) {
                 (true, _) => CITY_STONE,
@@ -451,8 +457,8 @@ impl Towns {
                 _ => continue,
             };
             paved[k] = material == CITY_STONE;
-            let [col, row] = world_to_grid(p).map(|v| (v as i64).clamp(0, last) as usize);
-            let (at, colour) = (World::index(col, row), MATERIALS[material as usize].0);
+            let [col, row] = world.to_grid(p).map(|v| (v as i64).clamp(0, last) as usize);
+            let (at, colour) = (world.index(col, row), MATERIALS[material as usize].0);
             if world.material[at] != GRAVEL && world.material[at] != colour {
                 world.material[at] = colour;
                 changed(world, &mut rect, col, row);
@@ -488,21 +494,22 @@ fn stand(city: &City, p: &Placed) -> ([f32; 2], f32) {
 
 /// A sample is not as the map has it: saves keep it, and the ground is to be drawn anew there.
 fn changed(world: &mut World, rect: &mut Option<Rect>, col: usize, row: usize) {
-    world.reshaped.insert(World::index(col, row));
+    world.reshaped.insert(world.index(col, row));
     *rect = union(*rect, Some((col, col + 1, row, row + 1)));
 }
 
 /// No trees or rocks on the samples between two corners, nor on those right beside them; `touch`
 /// is told of each that had some.
 pub(crate) fn clear(world: &mut World, a: [f32; 2], b: [f32; 2], touch: &mut dyn FnMut(&mut World, usize, usize)) {
-    let (a, b) = (world_to_grid(a), world_to_grid(b));
+    let (a, b) = (world.to_grid(a), world.to_grid(b));
+    let last = world.grid as i64 - 1;
     let span = |k: usize| {
         let (x, y) = (a[k].round_ties_even() as i64, b[k].round_ties_even() as i64);
-        (x.min(y) - 1..=x.max(y) + 1).map(|v| v.clamp(0, GRID as i64 - 1) as usize)
+        (x.min(y) - 1..=x.max(y) + 1).map(move |v| v.clamp(0, last) as usize)
     };
     for col in span(0) {
         for row in span(1) {
-            let i = World::index(col, row);
+            let i = world.index(col, row);
             if world.clutter_tree.get(i).is_some_and(|&t| t != 0) || world.clutter_rock.get(i).is_some_and(|&r| r != 0) {
                 (world.clutter_tree[i], world.clutter_rock[i]) = (0, 0);
                 touch(world, col, row);
@@ -530,9 +537,9 @@ mod tests {
         out
     }
 
-    fn sample(p: [f32; 2]) -> usize {
-        let [col, row] = world_to_grid(p).map(|v| v as usize);
-        World::index(col, row)
+    fn sample(world: &World, p: [f32; 2]) -> usize {
+        let [col, row] = world.to_grid(p).map(|v| v as usize);
+        world.index(col, row)
     }
 
     /// After a takeover a railroad may have two stations of different levels in a city. Each is seen
@@ -589,7 +596,7 @@ mod tests {
 
         // houses stand on stones, no tree or rock between them
         for p in under(&g, home) {
-            let i = sample(p);
+            let i = sample(&g.world, p);
             // (gravel beside the start track stays)
             assert!([MATERIALS[CITY_STONE as usize].0, GRAVEL].contains(&g.world.material[i]), "{p:?}");
             assert_eq!((g.world.clutter_tree[i], g.world.clutter_rock[i]), (0, 0), "{p:?}");

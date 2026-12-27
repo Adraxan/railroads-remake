@@ -246,7 +246,11 @@ fn buttons(game: &Game, what: Subject, page: Page, locked: bool) -> Vec<Button> 
                         let r = Rect::new(o.x + 67.0 + (k / 2) as f32 * 64.0, o.y + 57.0 + (k % 2) as f32 * 48.0, 58.0, 42.0);
                         let takes: Vec<&str> = t.recipes.iter().filter_map(|r| r.input.as_deref()).collect();
                         let makes: Vec<&str> = t.recipes.iter().filter_map(|r| r.output.as_deref()).collect();
-                        let tip = if twin { tips::industry_stands(&t.name) } else { tips::new_industry(&t.name, t.cost, &takes, &makes) };
+                        let tip = if twin {
+                            tips::industry_stands(&t.name)
+                        } else {
+                            tips::new_industry(&t.name, game.industry_cost(0, t.cost), &takes, &makes)
+                        };
                         out.push(Button {
                             r,
                             act: Act::Build(c, ty),
@@ -542,6 +546,9 @@ fn good_cells(game: &Game, p: usize) -> (Vec<(Rect, usize, Tip)>, Vec<(f32, f32,
     let g = goods_of(game, p);
     let (mut cells, mut words) = (Vec::new(), Vec::new());
     let left = o.x + 64.0;
+    // the rows end with their part of the panel; an industry outside the cities has all of it
+    // (one of a player's map may trade in a dozen goods)
+    let end = o.x + if p < game.world.cities.len() { 220.0 } else { o.w - 14.0 };
     let mut y = o.y + 74.0;
     let name = |k: usize| game.world.goods[k].name.as_str();
     if !g.supplies.is_empty() {
@@ -552,6 +559,9 @@ fn good_cells(game: &Game, p: usize) -> (Vec<(Rect, usize, Tip)>, Vec<(f32, f32,
         let mut x = left;
         for (k, count) in all {
             let w = ui::caps_width(&count, size).ceil();
+            if x + w + 16.0 > end {
+                break;
+            }
             words.push((x, y + 24.0 + (size * 0.3).round(), count, Some(size)));
             cells.push((Rect::new(x + w, y + 16.0, 16.0, 16.0), k, tips::supplies(name(k))));
             x += w + 16.0;
@@ -560,7 +570,7 @@ fn good_cells(game: &Game, p: usize) -> (Vec<(Rect, usize, Tip)>, Vec<(f32, f32,
     }
     if !g.demands.is_empty() {
         words.push((left, y + 12.0, "Demands".to_string(), None));
-        for (i, &k) in g.demands.iter().enumerate() {
+        for (i, &k) in g.demands.iter().take(((end - left) / 16.0) as usize).enumerate() {
             cells.push((Rect::new(left + i as f32 * 16.0, y + 16.0, 16.0, 16.0), k, tips::demands(name(k))));
         }
     }
@@ -609,7 +619,7 @@ fn draw_place(game: &Game, what: Subject, tex: &mut UiTex, mouse: Vec2) {
     }
     for (r, k, tip) in cells {
         // (`BitmapTiny`)
-        if let Some(t) = ui::icon_file(&game.world.goods[k].name).and_then(|n| tex.get(&format!("icon_{n}_16.tga"))) {
+        if let Some(t) = tex.get(&game.world.goods[k].pictures.tiny) {
             draw_texture(&t, r.x.round(), r.y.round(), WHITE);
         }
         tips::over(r, mouse, tip);
@@ -656,7 +666,7 @@ fn draw_upgrade(game: &Game, what: Subject, tex: &mut UiTex) {
         return;
     };
     let after = line(&format!("Upgrade to {}: ", next.name), x, row(1), Face::Normal, WHITE);
-    line(&money(next.build_cost), after, row(1), Face::Italic, WHITE);
+    line(&money(game.station_cost(0, next.build_cost)), after, row(1), Face::Italic, WHITE);
     let gains = if size == 1 {
         ["+50% car load/unload speed", "+25% passengers and mail revenue"]
     } else {

@@ -169,13 +169,12 @@ fn date(s: &str) -> Option<(u32, u32)> {
 
 /// RRT_Events.xml, kept to the titles the scenario file lists (if any).
 pub fn load_events(install: &Path, scenario: Option<&Path>, goods: &[Good]) -> Vec<EventDef> {
-    let Ok(all) = read_xml(&crate::files::file(install, "Assets/XML/RRT_Events.xml")) else { return Vec::new() };
+    let Ok(all) = crate::lists::tree(install, "RRT_Events.xml") else { return Vec::new() };
     let keep: Vec<String> = scenario
         .and_then(|p| read_xml(p).ok())
         .map(|x| x.tree.named("Event").filter_map(|e| e.value("szTitle").map(str::to_string)).collect())
         .unwrap_or_default();
-    all.tree
-        .named("Event")
+    all.named("Event")
         .filter_map(|e| {
             let title = e.value("szTitle")?.to_string();
             if !keep.is_empty() && !keep.contains(&title) {
@@ -258,8 +257,8 @@ impl Game {
         (self.rand() as u64 * (n as u64 + 1) / 32768) as u32
     }
 
-    fn next_in(&mut self) -> u32 {
-        960 + self.rand_int(1920)
+    fn next_in(&mut self, often: f32) -> u32 {
+        ((960 + self.rand_int(1920)) as f32 / often.max(0.01)).max(1.0) as u32
     }
 
     /// Product of the modifiers of player `p`'s patents of a type.
@@ -289,22 +288,27 @@ impl Game {
     /// `events_tick` (every world tick, not in Train Table or Tutorial mode): the
     /// count to the next patent stands still while an event happens.
     pub(crate) fn events_tick(&mut self) {
+        let (news, patents) = (self.rules.news, self.rules.patents);
         if self.events.event_in == 0 {
-            self.events.event_in = self.next_in();
+            self.events.event_in = self.next_in(news);
         }
         if self.events.patent_in == 0 {
-            self.events.patent_in = self.next_in();
+            self.events.patent_in = self.next_in(patents);
         }
-        self.events.event_in -= 1;
-        if self.events.event_in == 0 {
-            self.events.event_in = self.next_in();
-            self.fire_event();
-            return;
+        if news > 0.0 {
+            self.events.event_in -= 1;
+            if self.events.event_in == 0 {
+                self.events.event_in = self.next_in(news);
+                self.fire_event();
+                return;
+            }
         }
-        self.events.patent_in -= 1;
-        if self.events.patent_in == 0 {
-            self.events.patent_in = self.next_in();
-            self.offer_patent();
+        if patents > 0.0 {
+            self.events.patent_in -= 1;
+            if self.events.patent_in == 0 {
+                self.events.patent_in = self.next_in(patents);
+                self.offer_patent();
+            }
         }
     }
 
@@ -348,11 +352,14 @@ impl Game {
     }
 
     fn mayor_wait(&mut self) -> i32 {
-        240 + self.rand_int(480) as i32
+        ((240 + self.rand_int(480)) as f32 / self.rules.mayors.max(0.01)).max(1.0) as i32
     }
 
     /// One offer at a time, 1.25 to 3.75 years apart.
     pub(crate) fn mayor_tick(&mut self) {
+        if self.rules.mayors == 0.0 {
+            return;
+        }
         let mut left = match self.events.mayor_in {
             Some(n) => n,
             None => self.mayor_wait(),

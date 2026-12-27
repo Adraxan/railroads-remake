@@ -8,12 +8,12 @@ use std::f32::consts::PI;
 /// Where players tell what they found.
 pub const ISSUES: &str = "github.com/gluchy1/railroads-remake/issues";
 
-/// Folder of saves and options: Documents/railroads-re in the user's home (USERPROFILE on
+/// Folder of saves and options: Documents/railroads-re-experimental in the user's home (USERPROFILE on
 /// Windows, HOME on macOS), or ./saves when there is none.
 pub fn documents() -> std::path::PathBuf {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
-        .map(|h| std::path::PathBuf::from(h).join("Documents").join("railroads-re"))
+        .map(|h| std::path::PathBuf::from(h).join("Documents").join("railroads-re-experimental"))
         .unwrap_or_else(|| "saves".into())
 }
 

@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const EXT: &str = "json";
 /// A row of the tree and of the table, the table's header, and a step of the tree to the right.
-const ROW: f32 = 24.0;
+pub const ROW: f32 = 24.0;
 const HEAD: f32 = 22.0;
 const STEP: f32 = 24.0;
 /// Between the tree and the table; it can be pulled.
@@ -363,7 +363,7 @@ fn places(r: Rect, split: f32) -> Places {
 }
 
 /// The room for the rows of a table that stands in `r`, and for its scroll bar.
-fn view(r: Rect, rows: usize) -> (Rect, Rect, bool) {
+pub fn view(r: Rect, rows: usize) -> (Rect, Rect, bool) {
     let v = Rect::new(r.x + 1.0, r.y + 1.0 + HEAD, r.w - 2.0, (r.h - 2.0 - HEAD).max(0.0));
     let long = rows as f32 * ROW > v.h;
     let bar = Rect::new(v.x + v.w - 16.0, r.y + 1.0, 16.0, r.h - 2.0);
@@ -371,7 +371,7 @@ fn view(r: Rect, rows: usize) -> (Rect, Rect, bool) {
 }
 
 /// A table's ground and border (`table.tga`), with a shade at its top.
-fn ground(tex: &mut UiTex, r: Rect) {
+pub fn ground(tex: &mut UiTex, r: Rect) {
     if let Some(t) = tex.tga("table.tga") {
         let h = t.height() / 3.0;
         let cell = |k: f32| Rect::new(0.0, k * h, t.width(), h);
@@ -386,7 +386,7 @@ fn nine_in(t: &Texture2D, from: Rect, to: Rect, margin: [f32; 4]) {
 }
 
 /// A column's header: dark letters, `arrow` when the rows go by it.
-fn header(tex: &mut UiTex, r: Rect, label: &str, right: bool, arrow: Option<bool>, mouse: Vec2) {
+pub fn header(tex: &mut UiTex, r: Rect, label: &str, right: bool, arrow: Option<bool>, mouse: Vec2) {
     if let Some(t) = tex.tga("header.tga") {
         let h = t.height() / 4.0;
         let row = if !r.contains(mouse) {
@@ -412,7 +412,7 @@ fn header(tex: &mut UiTex, r: Rect, label: &str, right: bool, arrow: Option<bool
 }
 
 /// Text of a row, its feet at `y`; yellow in the chosen one.
-fn cell(s: &str, x: f32, y: f32, chosen: bool) {
+pub fn cell(s: &str, x: f32, y: f32, chosen: bool) {
     ui::soft(s, x, y, Face::Normal, if chosen { ui::CHOSEN } else { WHITE }, ui::SHADE);
 }
 

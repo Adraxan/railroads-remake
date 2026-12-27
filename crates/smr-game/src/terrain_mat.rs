@@ -3,7 +3,7 @@
 //! 5x5 weight kernel per grid sample, at most 6 materials per triangle, and
 //! triangles batched by their material set.
 
-use crate::world::{GRID, World};
+use crate::world::World;
 
 /// Palette and texture names, indexed by material.
 pub const MATERIALS: [([u8; 3], &str); 38] = [
@@ -148,10 +148,10 @@ pub struct Weights {
 }
 
 pub fn sample_materials(world: &World, normal: &dyn Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
-    let mut mats = vec![0u8; GRID * GRID];
-    for r in 0..GRID {
-        for c in 0..GRID {
-            let i = World::index(c, r);
+    let mut mats = vec![0u8; world.grid * world.grid];
+    for r in 0..world.grid {
+        for c in 0..world.grid {
+            let i = world.index(c, r);
             mats[i] = flip_cliff(material_of(world.material[i]), normal(c, r));
         }
     }
@@ -159,9 +159,9 @@ pub fn sample_materials(world: &World, normal: &dyn Fn(usize, usize) -> [f32; 3]
 }
 
 pub fn weights(mats: &[u8]) -> Weights {
-    let mut per_sample = Vec::with_capacity(GRID * GRID);
-    for r in 0..GRID {
-        for c in 0..GRID {
+    let mut per_sample = Vec::with_capacity(mats.len());
+    for r in 0..mats.len().isqrt() {
+        for c in 0..mats.len().isqrt() {
             per_sample.push(sample_weights(mats, c, r));
         }
     }
@@ -170,12 +170,13 @@ pub fn weights(mats: &[u8]) -> Weights {
 
 /// 5×5 kernel blend of the materials around sample (c, r).
 fn sample_weights(mats: &[u8], c: usize, r: usize) -> Vec<(u8, u8)> {
+    let n = mats.len().isqrt();
     let mut acc = [0u16; 38];
     let (c, r) = (c as i32, r as i32);
     for dy in -2..=2i32 {
         for dx in -2..=2i32 {
-            let (cc, rr) = ((c + dx).clamp(0, GRID as i32 - 1), (r + dy).clamp(0, GRID as i32 - 1));
-            let m = mats[World::index(cc as usize, rr as usize)];
+            let (cc, rr) = ((c + dx).clamp(0, n as i32 - 1), (r + dy).clamp(0, n as i32 - 1));
+            let m = mats[rr as usize * n + cc as usize];
             let k = ((dy + 2) * 5 + dx + 2) as usize;
             acc[m as usize] += if m == ROAD { K_ROAD[k] } else { K_GENERAL[k] } as u16;
         }
@@ -192,15 +193,15 @@ pub fn update_region(
     w: &mut Weights,
     (c0, c1, r0, r1): (usize, usize, usize, usize),
 ) {
-    for r in r0..r1.min(GRID) {
-        for c in c0..c1.min(GRID) {
-            let i = World::index(c, r);
+    for r in r0..r1.min(world.grid) {
+        for c in c0..c1.min(world.grid) {
+            let i = world.index(c, r);
             mats[i] = flip_cliff(material_of(world.material[i]), normal(c, r));
         }
     }
-    for r in r0.saturating_sub(2)..(r1 + 2).min(GRID) {
-        for c in c0.saturating_sub(2)..(c1 + 2).min(GRID) {
-            w.per_sample[World::index(c, r)] = sample_weights(mats, c, r);
+    for r in r0.saturating_sub(2)..(r1 + 2).min(world.grid) {
+        for c in c0.saturating_sub(2)..(c1 + 2).min(world.grid) {
+            w.per_sample[world.index(c, r)] = sample_weights(mats, c, r);
         }
     }
 }
@@ -242,24 +243,33 @@ pub fn materials(set: u64) -> impl Iterator<Item = u8> {
 
 /// Two triangles per quad, split along the diagonal whose corners blend more alike.
 pub fn quad_triangles(w: &Weights, c: usize, r: usize) -> [[usize; 3]; 2] {
-    let i = |c, r| World::index(c, r);
-    let (a, b, cc, d) = (i(c, r), i(c + 1, r), i(c, r + 1), i(c + 1, r + 1));
+    square_triangles(w, c, r, 1)
+}
+
+/// The same of a square of `step` samples a side.
+fn square_triangles(w: &Weights, c: usize, r: usize, step: usize) -> [[usize; 3]; 2] {
+    let n = w.per_sample.len().isqrt();
+    let i = |c, r| r * n + c;
+    let (a, b, cc, d) = (i(c, r), i(c + step, r), i(c, r + step), i(c + step, r + step));
     if w.distance(a, d) <= w.distance(b, cc) { [[a, b, d], [a, d, cc]] } else { [[a, b, cc], [b, d, cc]] }
 }
 
 /// Triangles of the whole grid grouped by material set.
 pub fn batches(w: &Weights) -> Vec<(Vec<u8>, Vec<[usize; 3]>)> {
-    batches_region(w, (0, GRID - 1, 0, GRID - 1))
+    let n = w.per_sample.len().isqrt() - 1;
+    batches_region(w, (0, n, 0, n), 1)
 }
 
-/// Triangles of the quads in columns `c0..c1`, rows `r0..r1` grouped by material set.
-pub fn batches_region(w: &Weights, (c0, c1, r0, r1): (usize, usize, usize, usize)) -> Vec<(Vec<u8>, Vec<[usize; 3]>)> {
+/// Triangles of the quads in columns `c0..c1`, rows `r0..r1` grouped by material set; `step`
+/// samples along a side of them.
+pub fn batches_region(w: &Weights, (c0, c1, r0, r1): (usize, usize, usize, usize), step: usize) -> Vec<(Vec<u8>, Vec<[usize; 3]>)> {
     let mut out: Vec<(u64, Vec<[usize; 3]>)> = Vec::new();
     // neighbours mostly share their set
     let mut last = 0;
-    for r in r0..r1.min(GRID - 1) {
-        for c in c0..c1.min(GRID - 1) {
-            for t in quad_triangles(w, c, r) {
+    let side = w.per_sample.len().isqrt() - 1;
+    for r in (r0..r1.min(side)).step_by(step) {
+        for c in (c0..c1.min(side)).step_by(step) {
+            for t in square_triangles(w, c, r, step) {
                 let set = w.triangle_set(t);
                 if out.get(last).is_none_or(|b| b.0 != set) {
                     last = out.iter().position(|b| b.0 == set).unwrap_or_else(|| {
@@ -316,7 +326,7 @@ mod tests {
         let b = batches(&w);
         assert!(b.iter().map(|b| &b.0).all(|k| !k.is_empty() && k.len() <= MAX_PER_TRIANGLE));
         let tris: usize = b.iter().map(|b| &b.1).map(|v| v.len()).sum();
-        assert_eq!(tris, (GRID - 1) * (GRID - 1) * 2);
+        assert_eq!(tris, (world.grid - 1) * (world.grid - 1) * 2);
         eprintln!("{} material sets", b.len());
     }
 }

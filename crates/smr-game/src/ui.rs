@@ -349,8 +349,22 @@ impl Hud {
 /// Company colours: the player-slot table (RGBA floats, passed to the player
 /// constructor the original): blue, red, green, orange.
 pub fn owner_color(p: usize) -> Color {
-    [Color::new(0.3, 0.3, 1.0, 1.0), Color::new(1.0, 0.1, 0.1, 1.0), Color::new(0.2, 0.6352, 0.2, 1.0), Color::new(1.0, 0.6352, 0.2, 1.0)]
-        [p % 4]
+    // the original's four, then ours for more rivals
+    const COLOURS: [[f32; 3]; 11] = [
+        [0.3, 0.3, 1.0],
+        [1.0, 0.1, 0.1],
+        [0.2, 0.6352, 0.2],
+        [1.0, 0.6352, 0.2],
+        [0.72, 0.35, 0.95],
+        [0.1, 0.85, 0.9],
+        [1.0, 0.45, 0.75],
+        [0.97, 0.93, 0.2],
+        [0.95, 0.95, 0.95],
+        [0.62, 0.38, 0.18],
+        [0.62, 0.95, 0.35],
+    ];
+    let [r, g, b] = COLOURS[p % COLOURS.len()];
+    Color::new(r, g, b, 1.0)
 }
 
 /// A name the player gave to a train.
@@ -361,9 +375,8 @@ pub fn minimap_rect() -> Rect {
 }
 
 /// World position under a minimap point.
-pub fn minimap_pick(mouse: Vec2) -> Option<[f32; 2]> {
+pub fn minimap_pick(mouse: Vec2, half: f32) -> Option<[f32; 2]> {
     let r = minimap_rect();
-    let half = smr_game::world::MAP_HALF;
     r.contains(mouse).then(|| [((mouse.x - r.x) / r.w * 2.0 - 1.0) * half, (1.0 - (mouse.y - r.y) / r.h * 2.0) * half])
 }
 
@@ -378,7 +391,7 @@ pub fn draw_minimap(
     tex: &mut UiTex,
 ) {
     let r = minimap_rect();
-    let half = smr_game::world::MAP_HALF;
+    let half = game.world.map_half();
     let at = |p: [f32; 2]| vec2(r.x + (p[0] / half + 1.0) * 0.5 * r.w, r.y + (1.0 - p[1] / half) * 0.5 * r.h);
     // track shows only as far as the picture itself shows it
     if let Some(t) = ground {
@@ -402,7 +415,7 @@ pub fn draw_minimap(
                 }
             }
             Some(g) => {
-                good_icon(&game.world.goods[g].name, c.x - 10.0, c.y - 10.0, 20.0);
+                good_icon(&game.world.goods[g], c.x - 10.0, c.y - 10.0, 20.0);
             }
             None => {
                 if let Some(t) = tex.get("CargoIcons64.tga") {
@@ -428,7 +441,7 @@ pub fn draw_minimap(
             }
         }
         for q in makers.into_iter().map(place) {
-            good_icon(&game.world.goods[g].name, q.x - 10.0, q.y - 10.0, 20.0);
+            good_icon(&game.world.goods[g], q.x - 10.0, q.y - 10.0, 20.0);
         }
     }
     let Some(foot) = foot else { return };
@@ -449,40 +462,7 @@ pub fn draw_minimap(
 
 /// TGA (uncompressed or RLE, 24/32-bit) to RGBA rows top-down; the UI files in
 /// Resource/Railroad are not all in the plain 32-bit form `smr_assets` reads.
-pub fn decode_tga(raw: &[u8]) -> Option<smr_game::dds::Rgba> {
-    let id = *raw.first()? as usize;
-    let kind = *raw.get(2)?;
-    let (w, h) = (u16::from_le_bytes([raw[12], raw[13]]) as usize, u16::from_le_bytes([raw[14], raw[15]]) as usize);
-    let bpp = *raw.get(16)? as usize / 8;
-    let desc = *raw.get(17)?;
-    if !matches!(kind, 2 | 10) || !matches!(bpp, 3 | 4) || w == 0 || h == 0 {
-        return None;
-    }
-    let mut src = raw.get(18 + id..)?;
-    let mut px = Vec::with_capacity(w * h * 4);
-    let mut next = |n: usize| {
-        let (own, rest) = src.split_at_checked(n)?;
-        src = rest;
-        Some(own)
-    };
-    let color = |c: &[u8]| [c[2], c[1], c[0], if bpp == 4 { c[3] } else { 255 }];
-    while px.len() < w * h * 4 {
-        let (n, same) =
-            if kind == 2 { (w * h, false) } else { next(1).map(|head| ((head[0] & 0x7F) as usize + 1, head[0] & 0x80 != 0))? };
-        if same {
-            let c = color(next(bpp)?);
-            (0..n).for_each(|_| px.extend_from_slice(&c));
-        } else {
-            next(n * bpp)?.chunks_exact(bpp).for_each(|c| px.extend_from_slice(&color(c)));
-        }
-    }
-    px.truncate(w * h * 4);
-    if desc & 0x20 == 0 {
-        // bottom-up rows
-        px = px.chunks(w * 4).rev().collect::<Vec<_>>().concat();
-    }
-    Some(smr_game::dds::Rgba { width: w, height: h, pixels: px })
-}
+pub use smr_game::tga::decode as decode_tga;
 
 /// Shared look of the panels: the theme's riveted frame (`panel_frame.tga`, 9-slice) on
 /// a dark fill (ours: the original's panel layouts differ), and the fonts.
@@ -555,7 +535,12 @@ pub fn init_kit(install: &Path) {
     };
     let (title, border, button) = (art("wintitle.tga"), art("winborder.tga"), art("button.tga"));
     KIT.with(|k| *k.borrow_mut() = Kit { frame, files, fonts: HashMap::new(), title, border, button });
-    ICONS.with(|c| c.borrow_mut().0 = Some(Folder::new(install, "Resource/Railroad/GoodIcons")));
+    goods_of(install);
+}
+
+/// The goods' icons come from here, of a player's map its own first.
+pub fn goods_of(install: &Path) {
+    ICONS.with(|c| *c.borrow_mut() = (Some(Folder::new(install, "Resource/Railroad/GoodIcons")), HashMap::new()));
 }
 
 /// The shadow a pixel down and right of the theme's light letters (`TextShadow_Default`).
@@ -914,10 +899,16 @@ pub fn plate(tex: &mut UiTex, r: Rect, top: bool) {
 /// A titled window as the original's theme draws it (RailroadTheme_Window.thm): title bar,
 /// riveted border, dark see-through inside.
 pub fn window(r: Rect, title: &str) {
+    window_over(r, title, 215);
+}
+
+/// The same with a ground that lets as much shine through as `cover` of 255 leaves: one with much
+/// small text is hard to read over other text (ours).
+pub fn window_over(r: Rect, title: &str, cover: u8) {
     crate::hold::window(r);
     focus::window(r, title);
     const TITLE: f32 = 29.0;
-    draw_rectangle(r.x + 5.0, r.y + 20.0, r.w - 10.0, r.h - 24.0, Color::from_rgba(50, 49, 46, 215));
+    draw_rectangle(r.x + 5.0, r.y + 20.0, r.w - 10.0, r.h - 24.0, Color::from_rgba(50, 49, 46, cover));
     KIT.with(|k| {
         let k = k.borrow();
         // the pictures have 3 px of shadow around
@@ -1425,52 +1416,19 @@ pub fn bar(tex: &mut UiTex, r: Rect, cell: u8) {
     }
 }
 
-/// Icon file of a good (Resource/Railroad/GoodIcons; the names differ from the goods').
-pub fn icon_file(good: &str) -> Option<&'static str> {
-    Some(match good {
-        "Passengers" => "passenger",
-        "Mail" => "mail",
-        "Food" => "food",
-        "Wine" => "wine",
-        "Beer" => "bier",
-        "Manufactured Goods" => "goods",
-        "Textiles" => "clothing",
-        "Gold" => "gold",
-        "Arms" => "arms",
-        "Automobiles" => "cars",
-        "Grapes" => "grapes",
-        "Livestock" => "cattle",
-        "Swine" => "swine",
-        "Milk" => "milk",
-        "Fish" => "fish",
-        "Wool" => "wool",
-        "Nitrates" => "nitrates",
-        "Grain" => "grain",
-        "Cornmeal" => "corn",
-        "Wood" => "lumber",
-        "Ore" => "ore",
-        "Coal" => "coal",
-        "Oil" => "oil",
-        "Paper" => "paper",
-        "Medicine" => "pharmaceuticals",
-        "Steel" => "steel",
-        _ => return None,
-    })
-}
-
 thread_local! {
     static ICONS: std::cell::RefCell<(Option<Folder>, HashMap<String, Option<Texture2D>>)> = std::cell::RefCell::new((None, HashMap::new()));
 }
 
-/// Draw the icon of `good` in a `size` square at (x, y); false when there is none.
-pub fn good_icon(good: &str, x: f32, y: f32, size: f32) -> bool {
+/// Draw the icon of `good` (`szGTMLIcon`) in a `size` square at (x, y); false when there is none.
+pub fn good_icon(good: &smr_game::world::Good, x: f32, y: f32, size: f32) -> bool {
     ICONS.with(|c| {
         let mut c = c.borrow_mut();
         let Some(dir) = c.0.clone() else { return false };
         let t =
-            c.1.entry(good.to_string())
+            c.1.entry(good.pictures.text.clone())
                 .or_insert_with(|| {
-                    let img = decode_tga(&std::fs::read(dir.join(format!("icon_{}_32.tga", icon_file(good)?))).ok()?)?;
+                    let img = decode_tga(&std::fs::read(dir.join(&good.pictures.text)).ok()?)?;
                     let t = Texture2D::from_rgba8(img.width as u16, img.height as u16, &img.pixels);
                     t.set_filter(FilterMode::Linear);
                     Some(t)

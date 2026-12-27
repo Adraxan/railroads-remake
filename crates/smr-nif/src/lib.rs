@@ -320,6 +320,8 @@ pub struct Nif {
     pub version: u32,
     pub user_version: u32,
     pub blocks: Vec<Block>,
+    /// Where each block begins in the file.
+    pub starts: Vec<usize>,
     pub roots: Vec<i32>,
 }
 
@@ -544,22 +546,27 @@ impl Nif {
         r.basic(Basic::Line)?;
         let ver = r.u32()?;
         r.ver = ver;
-        ensure!(ver >= 0x0A000100, "NIF version {ver:#x} not supported");
+        // (4.2.2 is what players' tools write, the game's own files are 20.0.0.4)
+        ensure!(ver >= 0x0A000100 || ver == 0x04020200, "NIF version {ver:#x} not supported");
+        let old = ver < 0x0A000100;
         if ver >= 0x14000003 {
             r.take(1)?;
         }
-        r.uv = r.u32()?;
+        // (the palms of a player's Arabia are of 10.0.1.0, before there was one)
+        if ver >= 0x0A000108 {
+            r.uv = r.u32()?;
+        }
         r.schema = Schema::of(ver, r.uv)?;
         let num_blocks = r.u32()? as usize;
         ensure!(r.uv < 10, "Bethesda-style headers not supported");
-        let num_types = r.u16()? as usize;
+        let num_types = if old { 0 } else { r.u16()? as usize };
         let mut types = Vec::with_capacity(num_types);
         for _ in 0..num_types {
             let len = r.u32()? as usize;
             types.push(String::from_utf8_lossy(r.take(len)?).into_owned());
         }
         let mut index = Vec::with_capacity(num_blocks);
-        for _ in 0..num_blocks {
+        for _ in 0..if old { 0 } else { num_blocks } {
             index.push((r.u16()? & 0x7fff) as usize);
         }
         if ver >= 0x14020007 {
@@ -568,17 +575,27 @@ impl Nif {
         if ver >= 0x14010003 {
             bail!("string tables (20.1+) not supported");
         }
-        r.u32()?; // unknown int 2 / groups
-        let mut blocks = Vec::with_capacity(num_blocks);
-        for (k, &t) in index.iter().enumerate() {
-            let ty = types.get(t).context("block type index")?.clone();
+        if !old {
+            r.u32()?; // unknown int 2 / groups
+        }
+        let mut blocks = Vec::with_capacity(num_blocks.min(65536));
+        let mut starts = Vec::new();
+        for k in 0..num_blocks {
+            let ty = if old {
+                // each block begins with its name
+                let len = r.u32()? as usize;
+                String::from_utf8_lossy(r.take(len)?).into_owned()
+            } else {
+                types.get(index[k]).context("block type index")?.clone()
+            };
             // (the reef is of 10.1.0.0, which has a zero before each block)
-            if ver <= 0x0A01006A {
+            if !old && ver <= 0x0A01006A {
                 ensure!(r.u32()? == 0, "block {k} {ty}: no zero before it");
             }
             r.block_ty = ty.clone();
             r.stack = vec![Vec::new()];
             let start = r.pos;
+            starts.push(start);
             r.read_object(&ty).with_context(|| format!("block {k} {ty} at {start:#x}"))?;
             blocks.push(Block { ty, fields: r.stack.pop().unwrap_or_default() });
         }
@@ -588,7 +605,7 @@ impl Nif {
             roots.push(r.u32()? as i32);
         }
         ensure!(r.pos == bytes.len(), "{} trailing bytes after footer", bytes.len() - r.pos);
-        Ok(Self { version: ver, user_version: r.uv, blocks, roots })
+        Ok(Self { version: ver, user_version: r.uv, blocks, starts, roots })
     }
 }
 
@@ -673,5 +690,20 @@ mod tests {
         let s = Schema::get();
         assert!(s.objects.contains_key("NiTriShapeData"));
         assert!(s.is_a("NiTriShapeData", "NiGeometryData"));
+    }
+
+    #[test]
+    fn a_header_says_what_its_version_has() {
+        // from 10.0.1.8 on a number of the user stands before that of the blocks
+        let empty = |ver: u32, user: &[u8]| {
+            let mut b = b"NetImmerse File Format\n".to_vec();
+            b.extend(ver.to_le_bytes());
+            b.extend(user);
+            b.extend([0; 4 + 2 + 4 + 4]); // blocks, kinds, groups, roots
+            Nif::parse(&b)
+        };
+        assert!(empty(0x0A00_0100, &[]).is_ok());
+        assert!(empty(0x0A01_0000, &[0; 4]).is_ok());
+        assert!(empty(0x0A00_0100, &[0; 4]).is_err());
     }
 }

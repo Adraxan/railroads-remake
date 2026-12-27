@@ -2,7 +2,7 @@
 //! plane 6 green = tree uID, plane 7 = rock/shrub uID, models and random ranges from
 //! RRT_Clutter.xml, per-sample seeded LCG for displacement, rotation, scale and tint.
 
-use crate::world::{GRID, World, grid_to_world, read_xml};
+use crate::world::World;
 use anyhow::{Context, Result};
 use std::path::Path;
 
@@ -46,8 +46,7 @@ fn parse_rgb(s: &str) -> [f32; 3] {
 
 impl ClutterSets {
     pub fn load(install: &Path) -> Result<Self> {
-        let xml = read_xml(&crate::files::file(install, "Assets/XML/RRT_Clutter.xml"))?;
-        let root = &xml.tree;
+        let root = &crate::lists::tree(install, "RRT_Clutter.xml")?;
         let set = |key: &str| -> Result<Vec<ClutterModel>> {
             let name = root.value(key).with_context(|| format!("RRT_Clutter.xml: no {key}"))?;
             let Some(models) = root.child(name).and_then(|s| s.child("Models")) else {
@@ -118,12 +117,12 @@ pub fn place(world: &World, sets: &ClutterSets, density: u32, keep_out: &[([f32;
     let mut numbers = Lcg(123_456);
     let table: Vec<u32> = (0..256).map(|_| 2 * numbers.next() as u32).collect();
     let mut groups: std::collections::HashMap<(u8, usize), Vec<Instance>> = Default::default();
-    if world.clutter_tree.len() != GRID * GRID {
+    if world.clutter_tree.len() != world.grid * world.grid {
         return Vec::new();
     }
-    for row in 0..GRID {
-        for col in 0..GRID {
-            let i = World::index(col, row);
+    for row in 0..world.grid {
+        for col in 0..world.grid {
+            let i = world.index(col, row);
             let tree = world.clutter_tree[i];
             let tree = (tree > 1 && col % step == 0 && row % step == 0 && !sets.trees.is_empty()).then_some(tree);
             let rock = world.clutter_rock.get(i).copied().unwrap_or(0);
@@ -131,7 +130,7 @@ pub fn place(world: &World, sets: &ClutterSets, density: u32, keep_out: &[([f32;
             if tree.is_none() && rock <= 1 {
                 continue;
             }
-            let centre = grid_to_world([col as f32, row as f32]);
+            let centre = world.grid_to_world([col as f32, row as f32]);
             if keep_out.iter().any(|(c, r)| {
                 let d2 = (centre[0] - c[0]).powi(2) + (centre[1] - c[1]).powi(2);
                 d2 - r * r < 10_000.0
@@ -181,7 +180,7 @@ fn instance(world: &World, m: &ClutterModel, col: usize, row: usize, seed: u32) 
         }
     };
     let tint = std::array::from_fn(|c| if c < 3 { (1.0 - t) * m.tints[b][c] + t * m.tints[a][c] } else { 0.0 });
-    let p = grid_to_world([col as f32 + dx, row as f32 - dy]);
+    let p = world.grid_to_world([col as f32 + dx, row as f32 - dy]);
     let z = world.surface_at(p).0;
     // it is scaled, turned about the vertical, and tilted by its "Y roll" about X and by its
     // "X roll" about Y (D3DXMatrixRotationYawPitchRoll)

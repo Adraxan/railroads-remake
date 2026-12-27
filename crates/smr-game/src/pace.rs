@@ -26,6 +26,7 @@ thread_local! {
 
 /// The end of a frame, in place of macroquad's.
 pub async fn next_frame() {
+    crate::script::drawn();
     if crate::quit::take() {
         let answer: std::pin::Pin<Box<dyn Future<Output = ()>>> = Box::pin(crate::quit::answer());
         answer.await;
@@ -40,8 +41,9 @@ pub async fn next_frame() {
     crate::pointer::show();
     macroquad::window::next_frame().await;
     crate::quit::look();
-    LEFT.store(away() && !*UNWATCHED, Relaxed);
+    LEFT.store(away(), Relaxed);
     crate::move_hand();
+    crate::script::next();
     turn_wheel(crate::wheel_turned());
     crate::hold::next();
     crate::popmenu::next();
@@ -90,12 +92,12 @@ pub fn left() -> bool {
     LEFT.load(Relaxed)
 }
 
-/// A run that makes a picture of the main menu: nobody has it in front.
-pub static UNWATCHED: LazyLock<bool> = LazyLock::new(|| std::env::args().any(|a| a == "--main-menu-shot"));
+/// A run that makes a picture of the main menu, or one of a script: nobody has it in front.
+pub static UNWATCHED: LazyLock<bool> = LazyLock::new(|| std::env::args().any(|a| a == "--main-menu-shot" || a == "--script"));
 
 /// Another program's window is in front.
 pub fn away() -> bool {
-    !crate::monkey::on() && !crate::screen::in_front()
+    !*UNWATCHED && !crate::monkey::on() && !crate::screen::in_front()
 }
 
 #[cfg(windows)]

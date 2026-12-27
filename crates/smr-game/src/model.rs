@@ -1,7 +1,7 @@
 //! NIF models from the game, read with `smr-nif`: geometry in the stored (bind) pose plus
 //! the node hierarchy and skin bindings needed to pose them with KF animations.
 
-use crate::assets::Assets;
+use crate::assets::{Assets, stem};
 use crate::light::AROUND;
 use anyhow::{Context, Result, ensure};
 use smr_nif::{Get, Nif, Value};
@@ -16,15 +16,10 @@ pub struct Couplings {
 }
 
 impl Couplings {
-    /// For `Name.kfm` the file is `Name_dummies.nif`; the wagon variants `Name_v1.kfm` have
-    /// `Name_dummies_v1.nif`.
-    pub fn load(assets: &Assets, kfm: &str) -> Option<Self> {
-        let stem = kfm.to_lowercase().trim_end_matches(".kfm").to_string();
-        let name = ["_v1", "_v2", "_tgv"]
-            .iter()
-            .find_map(|v| stem.strip_suffix(v).map(|s| format!("{s}_dummies{v}.nif")))
-            .filter(|n| assets.contains(n))
-            .unwrap_or_else(|| format!("{stem}_dummies.nif"));
+    /// `file`: the `szDummyModel` of the vehicle, whatever its ending; without one its own model has
+    /// them. A vehicle with no hookups is coupled at its ends.
+    pub fn load(assets: &Assets, file: &str, kfm: &str) -> Option<Self> {
+        let name = if file.is_empty() { assets.kfm_nif(kfm)? } else { format!("{}.nif", stem(file)) };
         let nif = Nif::parse(&assets.read(&name).ok()?).ok()?;
         let y = |node: &str| {
             nif.blocks
@@ -33,7 +28,13 @@ impl Couplings {
                 .find(|b| b.text("Name").eq_ignore_ascii_case(node))
                 .and_then(|b| b.fields.floats("Translation").get(1).copied())
         };
-        let (front, back) = (y("dummy_hookup_front")?, y("dummy_hookup_back")?);
+        let (front, back) = match (y("dummy_hookup_front"), y("dummy_hookup_back")) {
+            (Some(front), Some(back)) => (front, back),
+            (front, back) => {
+                let all = Model::load(assets, &assets.kfm_nif(kfm)?).ok()?;
+                (front.unwrap_or(all.max[1]), back.unwrap_or(all.min[1]))
+            }
+        };
         let pivots = [y("dummy_pivot_front").unwrap_or(1.0), y("dummy_pivot_back").unwrap_or(-1.0)];
         Some(Self { front, back, pivots })
     }
@@ -614,8 +615,8 @@ fn shape(
     let raw_colors = colors.clone();
     let mut colors = if ignore_colors { vec![[1.0; 4]; colors.len()] } else { colors };
     if texture.is_none() && surface.plain.is_none_or(|p| !p.fixed) {
-        // it has the colour of its material alone
-        colors.iter_mut().for_each(|c| (0..3).for_each(|k| c[k] *= paint[k]));
+        // its shader reads black where there is no picture
+        colors.iter_mut().for_each(|c| c[..3].fill(0.0));
     }
     let uv_sets = data.list("UV Sets");
     let uvs: Vec<[f32; 2]> = match uv_sets.get(uv_set).or(uv_sets.first()) {

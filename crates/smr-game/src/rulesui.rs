@@ -1,0 +1,366 @@
+//! The rules of a game (ours, `smr_game::rules`): which engines there are, and what money, the
+//! world, the trains and the rivals go by. Open before a game, and in one, where it has a page more
+//! for what is to happen right now (`nowui.rs`).
+
+use crate::droplist::Boxes;
+use crate::enginesui::{Filter, List};
+use crate::field::{self, Sel};
+use crate::nowui::Now;
+use crate::ui::{self, Face, UiTex};
+use crate::{Behind, enter_pressed, focus, hold, is_key_pressed, is_mouse_button_pressed, mouse_position, popmenu, reports, tips};
+use macroquad::prelude::*;
+use smr_game::game::Game;
+use smr_game::rules::{self, Kind, Row, Rules};
+use smr_game::world::Engine;
+use std::path::{Path, PathBuf};
+
+const TITLE: &str = "Game Rules";
+/// Rules that have no name.
+const OWN: &str = "Custom";
+const TAB_H: f32 = 27.0;
+/// Ink of what only explains.
+const FAINT: Color = Color::new(0.8, 0.8, 0.78, 1.0);
+const LINE: f32 = 36.0;
+
+/// Where the rules are kept that the player gave a name.
+fn folder() -> PathBuf {
+    crate::save_dir().join("rules")
+}
+
+/// Rules with a name, and whether the player gave it.
+type Known = (String, Rules, bool);
+
+/// Those that come with the game, then the player's own.
+fn known() -> Vec<Known> {
+    let ready = rules::ready().into_iter().map(|(n, r)| (n.to_string(), r, false));
+    let dir = folder();
+    let own = rules::saved(&dir).into_iter().filter_map(|n| Some((n.clone(), Rules::read(&rules::file(&dir, &n)).ok()?, true)));
+    ready.chain(own).collect()
+}
+
+/// What these rules are called.
+pub fn name_of(r: &Rules) -> String {
+    known().into_iter().find(|k| k.1 == *r).map_or(OWN.into(), |k| k.0)
+}
+
+/// What a drop-down box of the window changes.
+#[derive(Clone, Copy)]
+enum Slot {
+    /// All of them at once.
+    Known,
+    /// The number of a row, that of the player or of the rivals.
+    Rule(&'static Row, usize),
+}
+
+/// Takes row `k` of its list for `row`.
+fn put(row: &Row, side: usize, k: usize, rules: &mut Rules) {
+    match row.kind {
+        Kind::Two(s, f) => f(rules)[side] = s.values[k],
+        Kind::One(s, f) => *f(rules) = s.values[k],
+        Kind::Choice(_, f) => *f(rules) = k as u8,
+        Kind::Check(f) => *f(rules) = k > 0,
+    }
+}
+
+/// What this frame does in the window.
+struct Frame<'a> {
+    tex: &'a mut UiTex,
+    slots: Vec<Slot>,
+    /// The mouse, and where it is for all but the lists that are down.
+    mouse: Vec2,
+    idle: Vec2,
+    press: bool,
+}
+
+impl Frame<'_> {
+    fn clicked(&self, r: Rect) -> bool {
+        self.press && r.contains(self.idle)
+    }
+
+    fn button(&mut self, r: Rect, label: &str, live: bool, about: &'static str) -> bool {
+        ui::button_if(r, label, live, self.idle);
+        tips::over(r, self.idle, tips::says(about));
+        live && self.clicked(r)
+    }
+
+    /// A rule with its boxes from `x` on, its name at the left of `r`.
+    fn rule(&mut self, boxes: &mut Boxes, row: &'static Row, r: Rect, x: f32, rules: &mut Rules) {
+        let ink = if row.changed(rules) { ui::CHOSEN } else { WHITE };
+        // what it is about, where there is room for it
+        let about = x + 332.0;
+        let room = r.x + r.w - about;
+        if room > 200.0 {
+            let lines = reports::wrap(row.about, room, 14.0, Face::Normal);
+            let top = r.y + if lines.len() > 1 { 10.0 } else { 17.0 };
+            for (k, line) in lines.iter().enumerate() {
+                ui::soft(line, about, top + k as f32 * 15.0, Face::Normal, FAINT, ui::SHADE);
+            }
+        } else {
+            tips::over(r, self.idle, tips::says(row.about));
+        }
+        if let Kind::Check(f) = row.kind {
+            let b = Rect::new(r.x, r.y + 2.0, ui::said(row.label, 14.0, Face::Normal) + 44.0, 24.0);
+            if self.clicked(b) {
+                *f(rules) ^= true;
+            }
+            ui::check(self.tex, b, "", *f(rules), self.idle);
+            ui::soft(row.label, b.x + 30.0, b.y + 16.0, Face::Normal, ink, ui::SHADE);
+            return;
+        }
+        ui::soft(row.label, r.x + 6.0, r.y + 18.0, Face::Bold, ink, ui::SHADE);
+        let (rows, at): (Vec<String>, Vec<usize>) = match row.kind {
+            Kind::Two(s, f) => (s.values.iter().map(|v| s.said(*v)).collect(), f(rules).iter().map(|v| s.at(*v)).collect()),
+            Kind::One(s, f) => (s.values.iter().map(|v| s.said(*v)).collect(), vec![s.at(*f(rules))]),
+            Kind::Choice(all, f) => (all.iter().map(|s| s.to_string()).collect(), vec![usize::from(*f(rules))]),
+            Kind::Check(_) => return,
+        };
+        // one box is as wide as the two of another row
+        let wide = if at.len() > 1 { 150.0 } else { 316.0 };
+        for (side, at) in at.into_iter().enumerate() {
+            let b = Rect::new(x + side as f32 * 166.0, r.y, wide, ui::COMBO);
+            boxes.one(self.tex, b, rows.clone(), at, true, self.mouse);
+            self.slots.push(Slot::Rule(row, side));
+        }
+    }
+}
+
+/// The window over the screen behind it, with all `engines` there are before any rule. Gives the
+/// rules chosen, None after Cancel; what the page of a running game does is done at once.
+pub async fn choose(
+    tex: &mut UiTex,
+    install: &Path,
+    engines: &[Engine],
+    metric: bool,
+    start: &Rules,
+    mut game: Option<&mut Game>,
+) -> Option<Rules> {
+    let _plain = smr_game::lang::plain();
+    let (mut rules, mut f) = (start.clone(), Filter::default());
+    let mut all = known();
+    let every: Vec<usize> = (0..engines.len()).collect();
+    let mut list = List::new(engines, &every, |e| (e.cost, e.maintenance), &smr_game::world::brought_engines(install), metric);
+    let mut boxes = Boxes::default();
+    let mut now = Now::default();
+    let mut tab = 0;
+    let names: Vec<&str> =
+        std::iter::once("Engines").chain(rules::PAGES.iter().map(|p| p.0)).chain(game.as_ref().map(|_| "Right Now")).collect();
+    macroquad::rand::srand(macroquad::miniquad::date::now() as u64);
+    let mut back = Behind::new();
+    field::forget();
+    crate::pace::next_frame().await;
+    loop {
+        back.draw();
+        let mouse = Vec2::from(mouse_position());
+        let r = ui::centred((screen_width() - 40.0).min(900.0), (screen_height() - 40.0).min(680.0));
+        hold::drag(TITLE, hold::moved(TITLE, r), mouse);
+        let r = hold::moved(TITLE, r);
+        let c = ui::inside(r);
+        ui::window_over(r, TITLE, 248);
+        let list_page = tab == 0;
+        let used = if list_page { &mut list.boxes } else { &mut boxes };
+        let idle = used.begin(mouse);
+        let busy = used.busy();
+        let press = !busy && is_mouse_button_pressed(MouseButton::Left);
+        let mut frame = Frame { tex: &mut *tex, slots: Vec::new(), mouse, idle, press };
+        // the tabs; one with rules that are not those of a plain game has a star
+        let page = Rect::new(c.x, c.y + 34.0 + TAB_H - 3.0, c.w, c.h - 34.0 - TAB_H + 3.0 - 32.0);
+        ui::tab_page(frame.tex, page);
+        let mut x = c.x;
+        let mut turned = None;
+        for (k, name) in names.iter().enumerate() {
+            let star = match k {
+                0 => rules::ENGINES.iter().any(|r| r.changed(&rules)) || rules.off.iter().any(|o| !o.is_empty()),
+                k => rules::PAGES.get(k - 1).is_some_and(|p| p.1.iter().any(|r| r.changed(&rules))),
+            };
+            let name = if star { format!("{name} *") } else { name.to_string() };
+            let t = Rect::new(x, c.y + 34.0, ui::said(&name, 14.0, Face::Bold) + 27.0, TAB_H);
+            x += t.w;
+            ui::tab(frame.tex, t, &name, k == tab, idle);
+            if frame.clicked(t) && k != tab {
+                turned = Some(k);
+            }
+        }
+        let p = Rect::new(page.x + 12.0, page.y + 14.0, page.w - 24.0, page.h - 26.0);
+        if list_page {
+            const LOW: f32 = 62.0;
+            list.show(frame.tex, Rect::new(p.x, p.y, p.w, p.h - LOW), &mut f, Some(&mut rules), idle);
+            let y = p.y + p.h - LOW + 10.0;
+            // for all in sight at once
+            let (seen, total) = list.count();
+            let mut at = p.x + 4.0;
+            for (side, who) in ["You:", "Rivals:"].into_iter().enumerate() {
+                let on = total - engines.iter().filter(|e| rules.off[side].contains(&e.name)).count();
+                ui::bright(&format!("{who} {on} of {total}"), at, y + 14.0);
+                at += ui::said(&format!("{who} {total} of {total}"), 14.0, Face::Bold) + 10.0;
+                let [tick, clear] = [Rect::new(at, y, 104.0, 19.0), Rect::new(at + 110.0, y, 104.0, 19.0)];
+                if frame.button(tick, "Select All", seen > 0, "Select all engines listed above.") {
+                    for id in list.ids_in_sight() {
+                        rules.off[side].remove(id);
+                    }
+                }
+                if frame.button(clear, "Clear All", seen > 0, "Clear all engines listed above.") {
+                    rules.off[side].extend(list.ids_in_sight().cloned());
+                }
+                at += 238.0;
+            }
+            let [every, years] = &rules::ENGINES;
+            frame.rule(&mut list.boxes, every, Rect::new(p.x, y + 26.0, 290.0, 26.0), p.x + 290.0, &mut rules);
+            frame.rule(&mut list.boxes, years, Rect::new(p.x + 330.0, y + 26.0, 440.0, 26.0), p.x + 450.0, &mut rules);
+        } else if let Some((_, rows)) = rules::PAGES.get(tab - 1) {
+            let x = p.x + 215.0;
+            // whose number stands where
+            let two = rows.iter().any(|r| matches!(r.kind, Kind::Two(..)));
+            if two {
+                ui::bright("You", x + 6.0, p.y + 12.0);
+                ui::bright("Rivals", x + 172.0, p.y + 12.0);
+            }
+            let top = p.y + if two { 22.0 } else { 6.0 };
+            for (k, row) in rows.iter().enumerate() {
+                frame.rule(&mut boxes, row, Rect::new(p.x, top + k as f32 * LINE, p.w, ui::COMBO), x, &mut rules);
+            }
+        } else if let Some(g) = game.as_deref_mut() {
+            now.show(frame.tex, &mut boxes, p, g, idle, mouse, press);
+        }
+        // all of them by a name
+        let at = all.iter().position(|k| k.1 == rules);
+        let mut rows: Vec<String> = all.iter().map(|k| k.0.clone()).collect();
+        if at.is_none() {
+            rows.push(OWN.into());
+        }
+        let used = if list_page { &mut list.boxes } else { &mut boxes };
+        ui::bright("Rules", c.x + 6.0, c.y + 18.0);
+        used.one(frame.tex, Rect::new(c.x + 60.0, c.y + 1.0, 270.0, ui::COMBO), rows, at.unwrap_or(all.len()), true, mouse);
+        frame.slots.push(Slot::Known);
+        let own = at.filter(|&k| all[k].2);
+        let button = |k: usize| Rect::new(c.x + 346.0 + k as f32 * 100.0, c.y + 4.0, 92.0, 19.0);
+        let keep = frame.button(button(0), "Save As...", true, "Save these rules to use them in other games.");
+        let delete = frame.button(button(1), "Delete", own.is_some(), "Delete these saved rules.");
+        let reset = frame.button(button(2), "Reset", at != Some(0), "Go back to the standard rules.");
+        let surprise = frame.button(button(3), "Surprise Me", true, "Pick a few random rules. Click again for new ones.");
+        // what is left to say, and the way out
+        let low = c.y + c.h - 21.0;
+        let left = [0, 1].map(|side| engines.iter().any(|e| !rules.off[side].contains(&e.name)));
+        let enough = left == [true; 2];
+        let note = match rules.changes() {
+            _ if !enough => "Select at least one engine for you and one for the rivals.".to_string(),
+            0 => "Standard rules".to_string(),
+            1 => "1 rule changed".to_string(),
+            n => format!("{n} rules changed"),
+        };
+        ui::soft(&note, c.x + 6.0, low + 14.0, Face::Bold, if enough { WHITE } else { ui::CHOSEN }, ui::SHADE);
+        let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, low, 58.0, 19.0));
+        ui::button_if(ok, "OK", enough, idle);
+        ui::button(cancel, "Cancel", idle);
+        let (done, gone) = (enough && frame.clicked(ok), frame.clicked(cancel));
+        let slots = frame.slots;
+        let took = if list_page { list.end(tex, &mut f) } else { boxes.end(tex, mouse) };
+        // the page of a running game has its boxes before the one with the names
+        let took = took.and_then(|(k, v)| match game.as_deref_mut().filter(|_| tab > rules::PAGES.len()) {
+            Some(g) => now.took(k, v, g),
+            None => Some((k, v)),
+        });
+        match took.and_then(|(k, v)| Some((*slots.get(k)?, v))) {
+            Some((Slot::Known, k)) if k < all.len() => rules = all[k].1.clone(),
+            Some((Slot::Rule(row, side), k)) => put(row, side, k, &mut rules),
+            _ => {}
+        }
+        popmenu::show(tex);
+        tips::show(mouse, tex);
+        if reset {
+            rules = Rules::default();
+        }
+        if surprise {
+            rules = rules.surprise(|n| crate::monkey::draw().unwrap_or_else(|| macroquad::rand::rand() as usize) % n.max(1));
+        }
+        if let Some(k) = turned {
+            (tab, boxes, list.boxes) = (k, Boxes::default(), Boxes::default());
+        }
+        if keep {
+            let start = own.map_or(String::new(), |k| all[k].0.clone());
+            if let Some(name) = name(tex, &start, &all).await {
+                if let Err(e) = rules.write(&rules::file(&folder(), &name)) {
+                    crate::ask(TITLE, &format!("The rules could not be saved.\n{e}"), &["OK"], true).await;
+                }
+                all = known();
+            }
+        }
+        if let Some(k) = own.filter(|_| delete)
+            && crate::ask_yes(TITLE, &format!("Do you want to delete the rules \"{}\"?", all[k].0)).await
+        {
+            let _ = std::fs::remove_file(rules::file(&folder(), &all[k].0));
+            all = known();
+        }
+        if keep || delete {
+            // the key that closed the other window is not for this one
+            back.next().await;
+            continue;
+        }
+        if !busy && is_key_pressed(KeyCode::Escape) && !field::escaped() || gone {
+            back.draw();
+            return None;
+        }
+        if done || enough && !busy && enter_pressed() {
+            back.draw();
+            return Some(rules);
+        }
+        back.next().await;
+    }
+}
+
+/// Names that Windows keeps for itself.
+const TAKEN: [&str; 6] = ["con", "prn", "aux", "nul", "com1", "lpt1"];
+
+/// A name to keep the rules under, beginning with `start`; None after Cancel.
+async fn name(tex: &mut UiTex, start: &str, all: &[Known]) -> Option<String> {
+    const MOST: usize = 32;
+    let mut back = Behind::new();
+    let mut text = start.to_string();
+    let mut sel = Sel::new(0, text.chars().count());
+    field::forget();
+    crate::pace::next_frame().await;
+    loop {
+        back.draw();
+        let mouse = Vec2::from(mouse_position());
+        let r = hold::moved("Save Rules", ui::centred(420.0, 150.0));
+        hold::drag("Save Rules", r, mouse);
+        let c = ui::inside(r);
+        let line = Rect::new(c.x + 54.0, c.y + 4.0, c.w - 56.0, field::HEIGHT);
+        let on = focus::on(line);
+        if on {
+            field::typed(&mut text, &mut sel, MOST);
+        }
+        field::picked(line, &mut text, &mut sel, on, MOST);
+        ui::window_over(r, "Save Rules", 248);
+        ui::bright("Name", c.x + 6.0, c.y + 25.0);
+        field::draw(tex, line, &text, &mut sel, on);
+        focus::first(line);
+        let name: String = text.chars().filter(|c| c.is_alphanumeric() || " -_()'".contains(*c)).collect();
+        let name = name.trim().to_string();
+        let same = all.iter().find(|k| k.0.to_lowercase() == name.to_lowercase());
+        let taken = same.is_some_and(|k| !k.2) || name == OWN || TAKEN.contains(&name.to_lowercase().as_str());
+        let note = if taken {
+            "This name is taken. Choose another one."
+        } else if same.is_some() {
+            "This will overwrite your saved rules with the same name."
+        } else {
+            ""
+        };
+        ui::soft(note, c.x + 6.0, c.y + 58.0, Face::Normal, WHITE, ui::SHADE);
+        let [ok, cancel] = [125.0, 61.0].map(|x| Rect::new(c.x + c.w - x, c.y + c.h - 21.0, 58.0, 19.0));
+        let live = !name.is_empty() && !taken;
+        ui::button_if(ok, "OK", live, mouse);
+        ui::button(cancel, "Cancel", mouse);
+        popmenu::show(tex);
+        let press = |b: Rect| is_mouse_button_pressed(MouseButton::Left) && b.contains(mouse);
+        if is_key_pressed(KeyCode::Escape) || press(cancel) {
+            back.draw();
+            return None;
+        }
+        if live && (press(ok) || enter_pressed()) {
+            back.draw();
+            // as it was written before, or there would be two files where capitals count
+            return Some(same.map_or(name, |k| k.0.clone()));
+        }
+        back.next().await;
+    }
+}

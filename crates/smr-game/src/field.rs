@@ -313,6 +313,12 @@ pub fn typed(text: &mut String, sel: &mut Sel, most: usize) -> bool {
             _ => {}
         }
     }
+    let script = crate::script::typed();
+    if !script.is_empty() {
+        sel.set(0, text.chars().count());
+        script.chars().for_each(|c| letter(text, sel, c, most));
+        one = One::Typed;
+    }
     // Ctrl and Alt together make letters, é on some keyboards for example
     let command = ctrl && !alt;
     let struck = [(Z, 0), (Y, 1), (X, 3), (C, 4), (V, 5), (A, 8)].into_iter().find(|k| command && press(k.0)).map(|k| k.1);

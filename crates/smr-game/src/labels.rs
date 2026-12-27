@@ -3,7 +3,7 @@
 
 use crate::project;
 use crate::toolui::city;
-use crate::ui::{self, Face, UiTex, said, say};
+use crate::ui::{Face, UiTex, said, say};
 use macroquad::prelude::*;
 use smr_game::game::{Deal, Game, Partner};
 use smr_game::players::{grouped, kilometers, meters};
@@ -56,10 +56,6 @@ enum Bit {
     Text(String),
 }
 
-fn icon(game: &Game, tex: &mut UiTex, good: usize, size: usize) -> Option<Texture2D> {
-    tex.get(&format!("icon_{}_{size}.tga", ui::icon_file(&game.world.goods[good].name)?))
-}
-
 /// Icons and figures centred on `x`, their line starting at `y`.
 fn bits(game: &Game, tex: &mut UiTex, line: &[Bit], x: f32, y: f32, figures: f32) {
     let wide = |b: &Bit| match b {
@@ -70,7 +66,7 @@ fn bits(game: &Game, tex: &mut UiTex, line: &[Bit], x: f32, y: f32, figures: f32
     for b in line {
         match b {
             Bit::Good(g) => {
-                if let Some(t) = icon(game, tex, *g, 32) {
+                if let Some(t) = tex.get(&game.world.goods[*g].pictures.small) {
                     draw_texture(&t, x, y, WHITE);
                 }
             }
@@ -309,7 +305,7 @@ pub fn pointers(game: &Game, tex: &mut UiTex, eye: &Eye, list: &[Partner], panel
         // the icon, with an arrow beside it
         match q.good {
             Some(g) => {
-                if let Some(t) = icon(game, tex, g, 64) {
+                if let Some(t) = tex.get(&game.world.goods[g].pictures.large) {
                     draw_texture(&t, p.x + ROOM, p.y + ROOM, WHITE);
                 }
             }

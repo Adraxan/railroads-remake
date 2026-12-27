@@ -6,8 +6,8 @@ use crate::network::{Network, NodeId, Quote, Serves, Target, wrap};
 use crate::players::money;
 use crate::producers::{Growth, Owner, Producer, market_capacity, producers};
 use crate::train::{Look, StopPlan, Train, TrainState};
-use crate::world::World;
-use anyhow::{Result, bail, ensure};
+use crate::world::{Engine, World};
+use anyhow::{Context, Result, bail, ensure};
 
 /// A car a train took cargo into or out of, for those who show it.
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +86,8 @@ pub struct Game {
     pub(crate) year_seen: u32,
     /// Block id per track piece, rebuilt when the track changes.
     pub blocks: Vec<usize>,
+    /// What our control of the trains keeps between the steps (not saved).
+    pub(crate) traffic: crate::traffic::Traffic,
     /// World ticks since the start (4 per second at 1×).
     pub ticks: u64,
     /// The game's LCG state.
@@ -130,6 +132,12 @@ pub struct Game {
     pub unlimited: bool,
     /// Display speed records in km/h instead of mph (synced from `Options::metric`).
     pub metric: bool,
+    /// What the player has changed about the game (ours).
+    pub rules: crate::rules::Rules,
+    /// Top speed, speed and power of each engine by the game's files.
+    pub(crate) plain: Vec<(f32, f32, f32)>,
+    /// The engines each rival chooses from this year, with what they were chosen by (`worth.rs`).
+    pub(crate) liked: Vec<([u32; 5], Vec<usize>)>,
 }
 
 /// Industry auction (record): the player is the only bidder (no AI yet), so
@@ -166,6 +174,9 @@ fn yes() -> bool {
 struct SaveFile {
     version: u32,
     scenario: String,
+    /// Its folder, or the player's map it is of ([`crate::maps::PREFIX`]).
+    #[serde(default)]
+    folder: String,
     #[serde(default = "Layout::old")]
     layout: Layout,
     net: Network,
@@ -213,6 +224,8 @@ struct SaveFile {
     unlimited: bool,
     #[serde(default)]
     pending_takeover: Option<usize>,
+    #[serde(default)]
+    rules: crate::rules::Rules,
     /// The reshaped ground (`earthworks::export`); missing in older saves.
     #[serde(default)]
     terrain: Option<Vec<crate::earthworks::Cell>>,
@@ -341,6 +354,7 @@ impl Game {
         let start = world_start(&world);
         let end_year = world.eras.last().map_or(0, |e| e.end.1);
         let met = world.eras.iter().map(|e| vec![false; e.conditions.len()]).collect();
+        let plain = world.engines.iter().map(|e| (e.max_speed, e.speed0, e.power)).collect();
         Self {
             world,
             net: Network::default(),
@@ -361,6 +375,7 @@ impl Game {
             raised: Vec::new(),
             year_seen: start.year,
             blocks: Vec::new(),
+            traffic: Default::default(),
             ticks: 0,
             rng: 0x2D8A_5F31,
             ai_turn: 0,
@@ -383,6 +398,9 @@ impl Game {
             waiting: false,
             unlimited: false,
             metric: false,
+            rules: Default::default(),
+            plain,
+            liked: Vec::new(),
         }
     }
 
@@ -439,7 +457,12 @@ impl Game {
     /// a rival always as a Financier (since 1.1, there).
     pub fn level_of(&self, p: usize) -> crate::world::Difficulty {
         let financier = if self.players[p].ai { self.world.difficulties.get(2).cloned() } else { None };
-        financier.unwrap_or_else(|| self.level())
+        let mut level = financier.unwrap_or_else(|| self.level());
+        let (r, side) = (&self.rules, self.side(p));
+        level.track_cost *= r.track[side];
+        level.train_cost *= r.engines[side];
+        level.train_maint *= r.upkeep[side];
+        level
     }
 
     /// Start a new game at difficulty `d`: every railroad's starting cash and the
@@ -453,7 +476,7 @@ impl Game {
 
     pub(crate) fn apply_start(&mut self, p: usize) {
         let l = self.level();
-        self.players[p].cash = l.starting_cash;
+        self.players[p].cash = (l.starting_cash as f64 * f64::from(self.rules.cash[self.side(p)])) as i64;
         let stock = l.starting_stock.min(crate::stocks::SHARES);
         let c = &mut self.companies[p];
         c.held[p] = stock;
@@ -484,7 +507,7 @@ impl Game {
     }
 
     /// Price of an engine for the acting player (trunc(cost · fTrainCostModifier)).
-    pub fn train_price(&self, e: &crate::world::Engine) -> i64 {
+    pub fn train_price(&self, e: &Engine) -> i64 {
         (e.cost as f32 * self.level_of(self.actor).train_cost) as i64
     }
 
@@ -517,6 +540,7 @@ impl Game {
         SaveFile {
             version: SAVE_VERSION,
             scenario: self.world.name.clone(),
+            folder: self.world.files.folder.clone(),
             layout: self.world.layout,
             net: self.net.clone(),
             players: self.players.clone(),
@@ -548,20 +572,32 @@ impl Game {
             waiting: self.waiting.then_some(self.players[0].cash),
             unlimited: self.unlimited,
             pending_takeover: self.pending_takeover,
+            rules: self.rules.clone(),
             terrain: Some(crate::earthworks::export(&self.world)),
         }
     }
 
-    /// The scenario (by name) and map layout of a save, to load its world first.
-    pub fn saved_map(path: &std::path::Path) -> Result<(String, Layout)> {
+    /// The scenario's folder (or the player's map) and the map layout of a save, to load its world first.
+    pub fn saved_map(install: &std::path::Path, path: &std::path::Path) -> Result<(String, Layout)> {
         #[derive(serde::Deserialize)]
         struct Head {
             scenario: String,
+            #[serde(default)]
+            folder: String,
             #[serde(default = "Layout::old")]
             layout: Layout,
         }
         let h: Head = serde_json::from_slice(&std::fs::read(path)?)?;
-        Ok((h.scenario, h.layout))
+        if h.folder.starts_with(crate::maps::PREFIX) {
+            return Ok((h.folder, h.layout));
+        }
+        // older saves know the map's name alone
+        let folder = crate::world::scenarios(install)
+            .into_iter()
+            .find(|(f, n)| *n == h.scenario || *f == h.scenario)
+            .with_context(|| format!("no map {}", h.scenario))?
+            .0;
+        Ok((folder, h.layout))
     }
 
     /// Why the file `path` cannot be loaded, in the original's words; None when it can.
@@ -607,6 +643,7 @@ impl Game {
         }
         world.industries = f.industries;
         let mut g = Game::new(world);
+        g.set_rules(f.rules);
         g.net = f.net;
         g.net.stations.iter_mut().for_each(|s| g.world.depots.know(s));
         // older saves do not say which place in its owner's list a station has
@@ -621,10 +658,15 @@ impl Game {
         g.players = f.players;
         g.players.iter_mut().for_each(|p| p.add_up());
         g.trains = f.trains;
-        // an engine is what the game's files say of it now
+        // an engine is what the game's files say of it now; when its mod has been left out, the
+        // newest the map had then takes its place
         for t in &mut g.trains {
-            if let Some(e) = g.world.engines.iter().find(|e| e.name == t.engine.name) {
-                t.engine = e.clone();
+            let (all, old) = (&g.world.engines, &t.engine);
+            let fits = |e: &&Engine| e.year <= old.year && (old.passengers_and_mail_only || !e.passengers_and_mail_only);
+            let newest = |of: &[Engine]| of.iter().filter(fits).max_by_key(|e| e.year).cloned();
+            let same = all.iter().find(|e| e.name == old.name).cloned();
+            if let Some(e) = same.or_else(|| newest(&all[..g.world.own_engines])).or_else(|| newest(all)) {
+                t.engine = e;
             }
         }
         g.calendar = f.calendar;
@@ -638,6 +680,7 @@ impl Game {
         (g.news, g.news_at) = (f.news, f.news_at);
         (g.links, g.column, g.view) = (f.links, f.column, f.view);
         g.told = g.news.len();
+        g.mend_news();
         g.year_seen = f.year_seen;
         (g.ticks, g.rng, g.ai_turn, g.ai_last) = (f.ticks, f.rng, f.ai_turn, f.ai_last);
         g.ai_prices = f.ai_prices;
@@ -688,8 +731,15 @@ impl Game {
     /// Price of `amount` cars of good `g` today; for player `p` with the player's patents and
     /// difficulty (since 1.1, there).
     fn market_quote(&self, g: usize, amount: f32, p: Option<usize>) -> i32 {
-        let own: Vec<f32> = p.map_or(Vec::new(), |p| self.patent_mods_good(p, g).chain([self.level_of(p).delivery_earn]).collect());
+        let pay = if self.world.goods[g].class < 2 { &self.rules.fares } else { &self.rules.freight };
+        let own: Vec<f32> =
+            p.map_or(Vec::new(), |p| self.patent_mods_good(p, g).chain([self.level_of(p).delivery_earn, pay[self.side(p)]]).collect());
         goods_quote(&self.world.goods[g], &self.markets[g], amount, self.calendar.year, self.world.first_year, &own).unwrap_or(0)
+    }
+
+    /// What railroad `p` is paid for a full car of good `g` today.
+    pub(crate) fn price_for(&self, p: usize, g: usize) -> i32 {
+        self.market_quote(g, 1.0, Some(p))
     }
 
     /// Price of a full car of good `g` today, no patent counted.
@@ -886,6 +936,15 @@ impl Game {
         self.column.drain(..over);
     }
 
+    /// Nothing is kept of a message that is no longer in `news`, in the column or beside it.
+    pub(crate) fn mend_news(&mut self) {
+        let n = self.news.len();
+        self.told = self.told.min(n);
+        self.column.retain(|a| a.message < n);
+        self.links.retain(|l| l.0 < n);
+        self.news_at.retain(|a| a.0 < n);
+    }
+
     /// A message for the column alone, gone in under three seconds.
     pub fn note(&mut self, line: &str) {
         self.tend_column();
@@ -1019,7 +1078,7 @@ impl Game {
     /// False when there is nothing left to do.
     fn service(&mut self, i: usize) -> bool {
         let at = self.trains[i].stations[1];
-        let turn = self.net.stations[at].def.turn_time;
+        let turn = self.turn_time(self.net.stations[at].def.turn_time);
         self.trains[i].serving = Some(turn);
         if self.trains[i].loading.is_some() {
             self.trains[i].state = TrainState::Stopped(2);
@@ -1036,7 +1095,7 @@ impl Game {
                 let add = self.missing_car(i);
                 let load = if add.is_none() { self.next_load(i) } else { None };
                 let some = add.is_some() || matches!(load, Some(Some(_)));
-                if some && self.trains[i].turn_at_stop(&self.net) {
+                if some && !self.may_turn(i) || some && self.trains[i].turn_at_stop(&self.net) {
                     true
                 } else if some && self.pull_up(i) {
                     return true;
@@ -1180,12 +1239,13 @@ impl Game {
             self.load(i, car, s);
             self.actor = actor;
             let annex = matches!(self.net.stations[s].serves, Serves::Industry(_));
+            let works = (LOADER_TICKS as f32 * self.rules.loading).round() as u32;
             let t = &mut self.trains[i];
             if t.cars[car].amount < 1.0 && !wait {
                 t.part_loaded.push(good);
             }
             // the loader works as long on a car for which nothing is left
-            (t.request, t.loading, t.speed) = (None, Some(if annex { LOADER_TICKS } else { 0 }), 0.0);
+            (t.request, t.loading, t.speed) = (None, Some(if annex { works } else { 0 }), 0.0);
             self.handle(i, car, s, good, true);
             self.update_load(i);
         }
@@ -1237,7 +1297,7 @@ impl Game {
     /// A free-standing station for a given place (`Network::build_station_for`).
     pub(crate) fn build_station_for(&mut self, centre: [f32; 2], heading: f32, serves: Serves) -> Result<usize> {
         self.net.builder = self.actor;
-        let cost = self.world.new_station(serves, self.actor).build_cost;
+        let cost = self.station_cost(self.actor, self.world.new_station(serves, self.actor).build_cost);
         ensure!(cost <= self.players[self.actor].cash, "Not enough cash");
         let s = self.net.build_station_for(&self.world, centre, heading, serves)?;
         let name = self.net.stations[s].name.clone();
@@ -1312,7 +1372,7 @@ impl Game {
     /// Build a station on the player's track.
     pub fn build_station_at(&mut self, spot: &StationSpot) -> Result<usize> {
         let serves = self.check_station_spot(spot)?;
-        let cost = self.world.new_station(serves, self.actor).build_cost;
+        let cost = self.station_cost(self.actor, self.world.new_station(serves, self.actor).build_cost);
         ensure!(cost <= self.players[self.actor].cash, "Not enough cash");
         let mut centre = self.net.pieces[spot.piece].curve.point_at(spot.arc);
         centre[2] = self.station_height(spot, matches!(serves, Serves::Industry(_)));
@@ -1326,7 +1386,7 @@ impl Game {
 
     /// A station for `serves` standing at `centre` of its platform.
     pub(crate) fn station_on(&mut self, platform: usize, centre: [f32; 3], serves: Serves, flip: bool) -> Result<usize> {
-        let cost = self.world.new_station(serves, self.actor).build_cost;
+        let cost = self.station_cost(self.actor, self.world.new_station(serves, self.actor).build_cost);
         self.net.builder = self.actor;
         let s = self.net.add_station(&self.world, platform, serves, flip);
         self.net.stations[s].moved = Some(centre);
@@ -1699,12 +1759,7 @@ impl Game {
         ensure!(i < self.trains.len(), "No such train");
         ensure!(self.trains[i].owner == self.actor, "Not yours to change!");
         let engine = self.world.engines.get(e).cloned().ok_or_else(|| anyhow::anyhow!("No such engine"))?;
-        ensure!(
-            self.level().train_table || engine.year <= self.calendar.year as i32,
-            "{} is not available before {}",
-            engine.model_name(),
-            engine.year
-        );
+        self.check_engine(self.actor, e)?;
         let cost = self.train_price(&engine) - self.trade_in(&self.trains[i]);
         if cost > 0 {
             self.spend(format!("Train {}", engine.name), cost)?;
@@ -1850,7 +1905,7 @@ impl Game {
                             })
                             .collect();
                         let (lo, hi) = h.iter().fold((f32::MAX, f32::MIN), |m, x| (m.0.min(x.0), m.1.max(x.0)));
-                        let limit = crate::world::MAP_HALF;
+                        let limit = self.world.map_half();
                         let inside = [0, 1].iter().all(|&i| from[i].abs() < limit && (from[i] + d[i] * len).abs() < limit);
                         if inside && h.iter().all(|x| !x.1) && hi - lo < 250.0 && lo > 900.0 {
                             return Some((from, d));
@@ -1900,14 +1955,7 @@ impl Game {
     /// 0.25, when another stop accepts it; goods by price, highest first; up to ceil(demand) cars
     /// each within min(8, 2 + ⌊Power/2⌋) cars, skipping a good once one more car would drop the
     /// top speed, at its age, below (3.4 + 2.1·min(1, (Power−2)·0.2))·MaxSpeed.
-    fn auto_consist(
-        &self,
-        at: usize,
-        others: &[usize],
-        engine: &crate::world::Engine,
-        age: u32,
-        aboard: &[crate::economy::Car],
-    ) -> (Vec<usize>, bool) {
+    fn auto_consist(&self, at: usize, others: &[usize], engine: &Engine, age: u32, aboard: &[crate::economy::Car]) -> (Vec<usize>, bool) {
         let here = self.station_producers(at);
         let there: Vec<usize> = others.iter().filter(|&&s| s != at).flat_map(|&s| self.station_producers(s)).collect();
         let mut demand: Vec<(usize, f32, i32)> = Vec::new();
@@ -1949,28 +1997,28 @@ impl Game {
         (cars, whole > max)
     }
 
-    /// New Year: an alert for each locomotive first sold this year, which opens its screen; none with the Train Table, which has had them all along.
+    /// New Year: an alert for each locomotive first sold this year, which opens its screen; none with the Train Table, which has had them all along. Of
+    /// those the map has from elsewhere one does: mods bring up to a dozen a year.
     fn new_engines(&mut self) {
-        if self.level().train_table {
+        if self.level().train_table || self.rules.any_year {
             return;
         }
         let year = self.calendar.year as i32;
-        for e in self.world.engines.clone().into_iter().filter(|e| e.year == year) {
+        let new: Vec<usize> = (0..self.world.engines.len())
+            .filter(|&k| self.world.engines[k].year == year && !self.rules.off[0].contains(&self.world.engines[k].name))
+            .collect();
+        let own = new.iter().filter(|&&k| k < self.world.own_engines).count();
+        for k in new.into_iter().take(own + 1) {
+            let e = self.world.engines[k].clone();
             let maker = if e.manufacturer.is_empty() { e.name.clone() } else { e.manufacturer.clone() };
             self.links.push((self.news.len(), crate::events::Link::Engine(e.name.clone())));
             self.news.push(format!("{} ANNOUNCES NEW ENGINE!\nThe {}: New king of the rails?", maker.to_uppercase(), e.model_name()));
         }
     }
 
-    /// The engines on sale this year (RRT_Trains.xml `Year` ≤ current year), the oldest first: on
-    /// every map all the game has, our own choice (the original sells the map's own list;
-    /// 1.1 all of them in Train Table with "Use All Trains"). Train Table asks for no year.
+    /// The engines the railroad that acts can buy this year ([`Game::engines_for`]).
     pub fn engines_for_sale(&self) -> Vec<usize> {
-        let all = self.level().train_table;
-        let mut sale: Vec<usize> =
-            (0..self.world.engines.len()).filter(|&e| all || self.world.engines[e].year <= self.calendar.year as i32).collect();
-        sale.sort_by_key(|&e| self.world.engines[e].year);
-        sale
+        self.engines_for(self.actor)
     }
 
     /// The engine the route screen opens with: the newest of the map's own, or of all while the
@@ -1982,10 +2030,15 @@ impl Game {
     /// Newest engine on sale of the map's own list by `Year`, which a rival takes
     /// (tie -> later in XML).
     pub fn newest_engine(&self, freight_ok: bool) -> Option<usize> {
-        self.engines_for_sale()
-            .into_iter()
-            .filter(|&e| e < self.world.own_engines && (!freight_ok || !self.world.engines[e].passengers_and_mail_only))
-            .max_by(|&a, &b| self.world.engines[a].year.cmp(&self.world.engines[b].year).then(a.cmp(&b)))
+        let sale = self.engines_for_sale();
+        let newest = |own: bool| {
+            sale.iter()
+                .copied()
+                .filter(|&e| (!own || e < self.world.own_engines) && (!freight_ok || !self.world.engines[e].passengers_and_mail_only))
+                .max_by(|&a, &b| self.world.engines[a].year.cmp(&self.world.engines[b].year).then(a.cmp(&b)))
+        };
+        // (of the others when the map's own have been taken off the list)
+        newest(true).or_else(|| newest(false).filter(|_| !self.rules.off[self.side(self.actor)].is_empty()))
     }
 
     /// Buy the newest engine on sale with `cars` (goods) and run it between two stations.
@@ -2013,12 +2066,7 @@ impl Game {
         ensure!(plan.iter().all(|p| p.cars.len() <= 8), "At most 8 cars");
         let cars = plan[0].cars.clone();
         let engine = self.world.engines.get(e).cloned().ok_or_else(|| anyhow::anyhow!("No such engine"))?;
-        ensure!(
-            self.level().train_table || engine.year <= self.calendar.year as i32,
-            "{} is not available before {}",
-            engine.model_name(),
-            engine.year
-        );
+        self.check_engine(self.actor, e)?;
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
         let mut train = Train::new(&self.net, engine, stops, &cars, &self.taken_track(None))
             .ok_or_else(|| anyhow::anyhow!("The stops are not connected"))?;
@@ -2067,6 +2115,11 @@ impl Game {
         upkeep_of(t, self.level_of(t.owner).train_maint as f64, self.patent_mod(t.owner, crate::events::MAINTENANCE) as f64)
     }
 
+    /// How much a slope counts for the trains of player `p`.
+    pub(crate) fn uphill(&self, p: usize) -> f32 {
+        self.patent_mod(p, crate::events::SPEED_UP_HILL) * self.rules.hills
+    }
+
     /// Load resistance of train `i`: Σ trunc(amount · weight).
     fn update_load(&mut self, i: usize) {
         let goods = &self.world.goods;
@@ -2075,8 +2128,9 @@ impl Game {
 
     /// Advance the simulation by one SIM step (then).
     pub fn step(&mut self) {
+        crate::ways::by_original(self.rules.old_ways == 1);
         // the companies' worth and the producers' multiplier are counted before the date moves
-        let years = self.calendar.year.saturating_sub(self.world.first_year);
+        let much = crate::economy::production_multiplier(self.calendar.year.saturating_sub(self.world.first_year)) * self.rules.production;
         if self.calendar.due() {
             for p in 0..self.players.len() {
                 self.players[p].worth = self.net_worth(p);
@@ -2109,7 +2163,7 @@ impl Game {
             // world tick: producers (production & decay), trains, stations, market
             for p in 0..self.producers.len() {
                 let pr = &mut self.producers[p];
-                pr.tick(years, &mut self.markets);
+                pr.tick_by(much, &mut self.markets);
                 if turned {
                     pr.share[1] = std::mem::take(&mut pr.share[0]);
                 }
@@ -2156,7 +2210,7 @@ impl Game {
             self.stuck_tick();
             self.loading_tick();
             for m in &mut self.markets {
-                m.tick();
+                m.tick(self.rules.demand);
             }
             if !quiet && !self.waiting {
                 self.events_tick();
@@ -2169,18 +2223,31 @@ impl Game {
         for i in 0..self.trains.len() {
             let o = self.trains[i].owner;
             self.trains[i].mods = [
-                self.patent_mod(o, crate::events::SPEED_IN_TURNS),
-                self.patent_mod(o, crate::events::SPEED_UP_HILL),
+                self.patent_mod(o, crate::events::SPEED_IN_TURNS) * self.rules.curves,
+                self.uphill(o),
                 self.patent_mod(o, crate::events::LOCO_POWER),
             ];
         }
         // each train in turn works at its stop, looks at the blocks and moves
+        if self.blocks.len() != self.net.pieces.len() {
+            self.blocks = self.net.blocks();
+        }
         let mut lists = self.block_lists();
+        let planned = self.plans_traffic();
+        if planned {
+            self.dispatch();
+        }
         for i in 0..self.trains.len() {
             self.serve_stop(i);
             let t = &self.trains[i];
             if t.state == TrainState::Running || (t.state == TrainState::Stopped(1) && !t.departing()) {
-                self.block_control(i, &lists);
+                if planned && t.strict {
+                    self.right_of_way(i, &lists);
+                } else if planned {
+                    self.runs_through(i);
+                } else {
+                    self.block_control(i, &lists);
+                }
             }
             if self.trains[i].step(&self.net) {
                 self.speed_check(i);
@@ -2195,7 +2262,11 @@ impl Game {
     /// The stop train `i` stands at, until there is nothing left to do; then it turns to the next
     /// leg, which it starts a step later.
     fn serve_stop(&mut self, i: usize) {
-        if self.trains[i].serving.is_some() && std::mem::take(&mut self.trains[i].arrived) && self.trains[i].owner != 0 {
+        let arrived = self.trains[i].serving.is_some() && std::mem::take(&mut self.trains[i].arrived);
+        if arrived && crate::ways::smart() {
+            self.trains[i].strict = self.routing != 0;
+        }
+        if arrived && self.trains[i].owner != 0 {
             let t = &self.trains[i];
             let leg = t.leg;
             let actor = std::mem::replace(&mut self.actor, t.owner);
@@ -2220,6 +2291,12 @@ impl Game {
         if busy {
             return;
         }
+        if self.plans_traffic() && self.trains[i].strict && !self.plan_departure(i) {
+            // nowhere to go for now: it looks again in a while
+            self.trains[i].state = TrainState::Stopped(5);
+            return;
+        }
+        let gave_up = !self.trains[i].strict;
         let (routing, lead) = (self.routing, self.lead(i));
         let t = &mut self.trains[i];
         t.part_loaded.clear();
@@ -2230,10 +2307,11 @@ impl Game {
         if !begins {
             t.turn_around(&self.net);
         }
-        t.strict = routing != 0;
+        t.strict = routing != 0 && !(gave_up && crate::ways::smart());
         if !begins {
             let lead = self.lead(i);
             self.trains[i].set_lead(&self.net, lead);
+            self.note_departure(i);
         }
     }
 
@@ -2425,10 +2503,7 @@ impl Game {
 
     /// Block occupancy: each train is in the blocks under its length, in
     /// the order the trains go first; a block is free for T when T is first in its list.
-    fn block_lists(&mut self) -> Vec<Vec<usize>> {
-        if self.blocks.len() != self.net.pieces.len() {
-            self.blocks = self.net.blocks();
-        }
+    pub(crate) fn block_lists(&self) -> Vec<Vec<usize>> {
         let n = self.blocks.iter().max().map_or(0, |m| m + 1);
         let mut lists = vec![Vec::new(); n];
         for i in 0..self.trains.len() {
@@ -2457,7 +2532,7 @@ impl Game {
         let blocks = &self.blocks;
         let free = |p: usize| lists[blocks[p]].first().is_none_or(|&f| f == i);
         let t = &self.trains[i];
-        let may_reroute = t.reroute_in == 0;
+        let may_reroute = t.reroute_in == 0 && !crate::ways::smart();
         // strict looks from the engine's origin, lenient from its front
         let at = t.route_index(if t.strict { (t.dist - t.engine.front).max(0.0) } else { t.dist });
         let mut clear = free(t.route()[at].0);
@@ -2518,7 +2593,7 @@ impl Game {
             }
         }
         for t in &mut self.trains {
-            let held = t.state == TrainState::Running && t.dist >= t.block_limit && t.block_limit <= t.limit;
+            let held = t.state == TrainState::Running && t.dist >= t.block_limit && t.block_limit <= t.limit || t.table.shut;
             // as the original: everything at a stop counts as moving. Attaching (bit 9)
             // counts only while it also drives, which the original's own order of actions never does
             t.stats.tick(slot, if held { 2 } else { 0 });
@@ -2527,7 +2602,11 @@ impl Game {
                 continue;
             }
             t.stuck += 1;
-            if t.stuck == crate::train::STUCK_TICKS {
+            // (ours: one whose turn will come waits for it)
+            if t.stuck < 6 * crate::train::STUCK_TICKS && t.strict && t.table.hope && crate::ways::smart() {
+                continue;
+            }
+            if t.stuck >= crate::train::STUCK_TICKS && (t.strict || t.stuck == crate::train::STUCK_TICKS) {
                 if t.strict {
                     t.stuck = 0;
                     t.strict = false;
@@ -2644,7 +2723,8 @@ impl Game {
             return;
         }
         let level = self.producers[p].level as f32;
-        let credit = (((level + 1.0) * 0.15 + 0.05) * receipt as f32) as i64;
+        let part = self.rules.shares[self.side(self.producers[p].holder.unwrap_or(0))];
+        let credit = (((level + 1.0) * 0.15 + 0.05) * receipt as f32 * part) as i64;
         if credit <= 0 {
             return;
         }
@@ -2674,6 +2754,18 @@ impl Game {
         {
             self.grow(c, x);
         }
+        let r = &self.rules;
+        let x = match self.producers[p].owner {
+            _ if x < 0.0 => {
+                if r.shrink {
+                    x
+                } else {
+                    0.0
+                }
+            }
+            Owner::City(_) => x * r.growth[0],
+            Owner::Industry(_) => x * r.growth[1],
+        };
         let event = self.producers[p].add_growth(x, self.world.city_types.len().saturating_sub(1) as u32);
         match self.producers[p].owner {
             Owner::City(c) => match event {
@@ -2702,7 +2794,7 @@ impl Game {
     }
 
     /// The yard of a rural industry that changed its size: 4·(level + 1) models, the new ones by the game's own dice.
-    fn resize_site(&mut self, i: usize) {
+    pub(crate) fn resize_site(&mut self, i: usize) {
         let ind = &self.world.industries[i];
         let ty = &self.world.industry_types[ind.ty];
         if ind.city.is_some() || ty.secondary.is_none() {
@@ -2781,7 +2873,8 @@ impl Game {
         let p = &self.producers[self.world.cities.len() + i];
         let quotes: Vec<i32> = p.recipes.iter().filter_map(|r| r.input).map(|g| self.car_price(g)).collect();
         let mean = if quotes.is_empty() { 0 } else { quotes.iter().sum::<i32>() / quotes.len() as i32 };
-        (p.growth.trunc() as i64 * 1000 + 6 * mean as i64) * (p.level + 1) as i64
+        let value = (p.growth.trunc() as i64 * 1000 + 6 * mean as i64) * (p.level + 1) as i64;
+        self.industry_cost(p.holder.unwrap_or(self.actor), value)
     }
 
     /// Put industry `i` up for auction (INDUSTRYAUCTION): the opening
@@ -2897,7 +2990,7 @@ impl Game {
     pub fn build_industry(&mut self, c: usize, ty: usize) -> Result<usize> {
         let t = self.world.industry_types.get(ty).ok_or_else(|| anyhow::anyhow!("No such industry type"))?;
         ensure!(t.in_city && t.cost >= 0, "Can't build {} here", t.name);
-        let cost = t.cost;
+        let cost = self.industry_cost(self.actor, t.cost);
         let here: Vec<usize> = (0..self.world.industries.len()).filter(|&i| self.world.industries[i].city == Some(c)).collect();
         ensure!(!here.iter().any(|&i| self.world.industries[i].ty == ty), "Industry already exists");
         let lots = [1, 2, 3, 3][self.producers[c].level.min(3) as usize];
@@ -2930,8 +3023,8 @@ impl Game {
         ensure!(st.owner == self.actor, "That is not your station");
         ensure!(matches!(st.serves, Serves::City(_)), "Annexes cannot be upgraded");
         let Some(next) = self.world.depots.sized(st.size + 1).cloned() else { bail!("{} is already a {}", st.name, st.def.name) };
-        self.spend(format!("{} to {}", st.name, next.name), next.build_cost)?;
-        let cost = next.build_cost;
+        let cost = self.station_cost(self.actor, next.build_cost);
+        self.spend(format!("{} to {}", st.name, next.name), cost)?;
         self.net.stations[s].become_kind(next);
         self.raise(self.actor, paid(cost), self.station_xyz(s), false);
         Ok(())
@@ -3030,7 +3123,7 @@ impl Game {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::network::START_CASH;
     use crate::world::install_dir;
@@ -3404,6 +3497,26 @@ mod tests {
         assert_eq!(g.trains[0].arrivals, 1);
     }
 
+    /// One that plans its way (ours) turns on the spot instead and runs back to the stop.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_with_a_plan_turns_to_the_stop_it_has_passed() {
+        let _smart = crate::ways::Smart::on();
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        (0..12).for_each(|_| g.step());
+        let engine = |g: &Game| g.trains[0].pose(&g.net, g.trains[0].dist - g.trains[0].engine.front).0;
+        let was = engine(&g);
+        g.set_route(0, &[1, 0], &vec![StopPlan::default(); 2]).unwrap();
+        let (now, t) = (engine(&g), &g.trains[0]);
+        assert!((now[0] - was[0]).hypot(now[1] - was[1]) < 5.0, "from {was:?} to {now:?}");
+        assert!(t.stations[1] == 0 && t.limit > t.dist, "{} of {}", t.dist, t.limit);
+        assert!(crate::health::check(&g).is_empty());
+        steps_until(&mut g, |t| t.arrivals == 1);
+        assert!(crate::health::check(&g).is_empty());
+    }
+
     /// At the end of its loop a train is only unloaded. The next loop then begins, and it takes on
     /// cargo once the way to the second stop is free, or after 151 world ticks.
     #[test]
@@ -3659,7 +3772,7 @@ mod tests {
 
     /// A second platform beside a terminus: a dead-end track 150 to the side from past the
     /// station's open end, joining the line 450 out on the other side.
-    fn add_siding(g: &mut Game, s: usize) -> Result<()> {
+    pub(crate) fn add_siding(g: &mut Game, s: usize) -> Result<()> {
         let sp = g.net.stations[s].piece;
         let c = g.net.pieces[sp].curve.clone();
         let (m, h) = (c.point(0.5), c.heading(0.5));
@@ -4716,7 +4829,15 @@ mod tests {
         if !install.exists() {
             return;
         }
-        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        for size in [0, 2] {
+            an_end_far_behind_is_refused_on(World::load_layout(&install, "US_East", Layout { size, ..Layout::default() }).unwrap());
+        }
+    }
+
+    fn an_end_far_behind_is_refused_on(world: World) {
+        let k = world.spread();
+        let far = |p: [f32; 2]| p.map(|x| x * k);
+        let mut g = Game::new(world);
         g.players[0].cash = 100_000_000;
         let ground = |g: &Game, p: [f32; 2]| [p[0], p[1], crate::structures::surface(&g.world, p).0];
         let refused = |g: &Game, q: Result<Quote>| {
@@ -4727,19 +4848,19 @@ mod tests {
         for (start, h, end) in
             [([12_094.0, -12_464.0], -45.0f32, [-13_044.0, 12_265.0]), ([-12_971.0, -11_990.0], -129.0, [13_489.0, 18_571.0])]
         {
-            refused(&g, g.quote_headed(ground(&g, start), wrap(h.to_radians()), Target::Point(end)));
+            refused(&g, g.quote_headed(ground(&g, far(start)), wrap(h.to_radians()), Target::Point(far(end))));
         }
         // on from the end of a line, back over all of the map
-        let (a, b) = ([11_000.0, -11_370.0], [12_094.0, -12_464.0]);
+        let (a, b) = (far([11_000.0, -11_370.0]), far([12_094.0, -12_464.0]));
         let n = g.build_track_free(a, Target::Point(b)).unwrap();
-        let end = [b[0] - 25_000.0, b[1] + 25_000.0];
+        let end = [b[0] - 25_000.0 * k, b[1] + 25_000.0 * k];
         refused(&g, g.quote(n, Target::Point(end)));
         refused(&g, g.quote(n, Target::At(end, 300.0)));
         // the other way it goes straight there
         assert!(g.quote_free(b, Target::Point(end)).is_ok_and(|q| q.plan.len() == 5));
         // and to ends far off the map everything has an answer
-        for k in 0..400 {
-            let (h, far) = (k as f32 * 2.399, 3_000.0 * 1.012f32.powi(k));
+        for i in 0..400 {
+            let (h, far) = (i as f32 * 2.399, 3_000.0 * k * 1.012f32.powi(i));
             let to = Target::Point([far * h.cos(), far * h.sin()]);
             let _ = (g.quote(n, to), g.quote_free(a, to), g.quote_cut(0, 700.0, to), g.quote_headed(ground(&g, a), wrap(h * 1.7), to));
         }
@@ -5663,6 +5784,14 @@ mod tests {
         h.ticks += 1;
         h.tend_column();
         assert_eq!((there(&h), h.news.last().unwrap().as_str()), (vec![false], ""));
+        // one saved while messages stood there that had been taken from the news opens without them
+        let known = h.column.clone();
+        h.column.push(Shown { message: h.news.len(), until: u64::MAX, train: None, brief: false });
+        (h.auction, h.auction_queue) = (None, Vec::new());
+        h.save_game(&path).unwrap();
+        let k = Game::load_game(h.world.clone(), &path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(k.column, known);
     }
 
     /// The message of a train that stands still lasts as long as it does, and 120 ticks at least;
@@ -6092,6 +6221,64 @@ mod tests {
         assert!(g.engines_for_sale().iter().any(|&e| g.world.engines[e].name == "GP Series"), "an American engine in France");
     }
 
+    /// The engines of a mod are on sale on every map and change nothing else; a game saved with one
+    /// of them goes on without the mod.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_mods_engines_are_on_sale_until_it_is_left_out() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let load = || World::load_us_east(&install).unwrap();
+        let plain = load();
+        let _modded = crate::files::Modded::game();
+        let mods: Vec<String> = crate::files::mods(&install).into_iter().map(|m| m.id).collect();
+        if !mods.iter().any(|m| m == "SMRI") {
+            return;
+        }
+        let mut g = Game::new(load());
+        assert_eq!((plain.engines.len(), g.world.engines.len() > 80), (40, true));
+        assert_eq!(plain.own_engines, g.world.own_engines);
+        let of = |w: &World| {
+            (w.goods.iter().map(|g| g.name.clone()).collect::<Vec<_>>(), w.industries.iter().map(|i| (i.ty, i.pos)).collect::<Vec<_>>())
+        };
+        assert_eq!(of(&plain), of(&g.world), "the same goods and industries");
+        assert!(crate::missing::check(&install, &g.world).unwrap().is_empty(), "every file is there");
+        let short: Vec<&str> = g
+            .world
+            .engines
+            .iter()
+            .filter(|e| e.loco_len <= 0.0 || (e.tender.is_some() && e.len <= e.loco_len) || e.car_lens.iter().any(|&l| l <= 0.0))
+            .map(|e| e.name.as_str())
+            .collect();
+        assert!(short.is_empty(), "couplings: {short:?}");
+        let assets = crate::assets::Assets::open(&install).unwrap();
+        for e in &g.world.engines {
+            let acts = crate::actors::Body::load(&assets, &e.kfm, &crate::gait::EVENTS).unwrap().acts;
+            assert!(acts.iter().enumerate().all(|(k, a)| a.is_some() || [0, 9].contains(&k)), "{} is moved", e.name);
+        }
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.set_start(1, 1950);
+        g.calendar.year = 1952;
+        let told = |g: &Game| g.links.iter().filter(|l| matches!(l.1, crate::events::Link::Engine(_))).count();
+        let before = told(&g);
+        g.new_engines();
+        assert_eq!(told(&g), before + 1, "one of a dozen");
+        g.calendar.year = 1950;
+        let gp7 = g.world.engines.iter().position(|e| e.name == "Gp7").unwrap();
+        assert!(g.engines_for_sale().contains(&gp7) && g.world.engines[gp7].tender.is_some());
+        g.buy_train_with(gp7, 0, 1, &[0]).unwrap();
+        let path = std::env::temp_dir().join(format!("smr-modded-{}.json", std::process::id()));
+        g.save_game(&path).unwrap();
+        assert_eq!(Game::load_game(load(), &path).unwrap().trains[0].engine.name, "Gp7");
+        assert!(crate::files::leave_out(&mods));
+        let h = Game::load_game(load(), &path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((h.world.engines.len(), h.trains[0].engine.name.as_str()), (40, "Golden State"), "the map's newest from before 1949");
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn ai_train_refreshes_auto_consist_at_stop() {
@@ -6220,6 +6407,6 @@ fn paid(amount: i64) -> String {
 
 /// the original (nothing in the train code sets the halving).
 fn upkeep_of(t: &Train, difficulty: f64, patent: f64) -> i64 {
-    let base = (t.engine.maintenance + 500 * (t.counter / 1000) as i64) as f64;
+    let base = (t.engine.maintenance + 500 * (t.engine.aged(t.counter) / 1000) as i64) as f64;
     ((base as f32 * difficulty as f32).trunc() * patent as f32) as i64
 }

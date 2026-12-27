@@ -27,12 +27,24 @@ pub struct Company {
     /// Shares nobody holds.
     pub free: u32,
     /// Shares held per player.
+    #[serde(deserialize_with = "per_player")]
     pub held: [u32; MAX_PLAYERS],
     /// Trade cooldown per player (`+8` 4×4 matrix of the manager).
+    #[serde(deserialize_with = "per_player")]
     pub cooldown: [u32; MAX_PLAYERS],
     /// The price at the end of every two years: the report's chart.
     #[serde(default)]
     pub past: Vec<f32>,
+}
+
+/// A number per player as saved, also from games with fewer slots (saves of four players).
+fn per_player<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u32; MAX_PLAYERS], D::Error> {
+    let saved: Vec<u32> = serde::Deserialize::deserialize(d)?;
+    let mut all = [0; MAX_PLAYERS];
+    for (to, from) in all.iter_mut().zip(saved) {
+        *to = from;
+    }
+    Ok(all)
 }
 
 impl Company {
@@ -199,6 +211,15 @@ impl Game {
     /// track disappear, and the rest goes as in a merger: its industries and shares to the buyer, with the prestige.
     pub fn liquidate(&mut self, buyer: usize, victim: usize) {
         let value = self.liquidation_value(victim);
+        self.tear_down(victim);
+        self.players[buyer].cash += value;
+        self.players[buyer].book(self.calendar.year, "Liquidation", value);
+        self.players[victim].capital = 0;
+        self.take_over(buyer, victim);
+    }
+
+    /// The trains, stations and track of a railroad disappear.
+    pub(crate) fn tear_down(&mut self, victim: usize) {
         self.trains.retain(|t| t.owner != victim);
         while let Some(s) = (0..self.net.stations.len()).find(|&s| self.net.stations[s].owner == victim) {
             self.remove_station(s);
@@ -208,10 +229,6 @@ impl Game {
         }
         self.blocks = self.net.blocks();
         self.auto_signals();
-        self.players[buyer].cash += value;
-        self.players[buyer].book(self.calendar.year, "Liquidation", value);
-        self.players[victim].capital = 0;
-        self.take_over(buyer, victim);
     }
 
     /// Merge `victim` into `buyer`: track, stations, trains and
@@ -391,12 +408,13 @@ impl Game {
         if self.players[p].ai_state.stock_review >= self.ticks {
             return;
         }
-        let robber = self.players[p].robber;
+        let robber = self.robber(p);
         self.players[p].ai_state.stock_review = self.ticks + (240 - 40 * robber.min(4)) as u64;
         if !self.trains.iter().any(|t| t.owner == p) {
             return;
         }
-        let budget = self.players[p].cash;
+        // (ours: what it saves for a line is not for shares)
+        let budget = self.players[p].cash - self.players[p].ai_state.wanted.unwrap_or(0);
         // not a human's with no shares left, nor to an Investor's with half of them its own
         let spared = |g: &Self, c: usize| {
             let co = &g.companies[c];
@@ -407,11 +425,11 @@ impl Game {
             self.players[p].ai_state.stock_target = None;
         }
         let own = &self.companies[p];
-        let rivals: Vec<usize> = (0..self.companies.len()).filter(|&c| c != p && !self.players[c].out).collect();
+        let rivals: Vec<usize> = (0..self.companies.len()).filter(|&c| self.rules.trading && c != p && !self.players[c].out).collect();
         let target = if (own.held[p] as f32) < (0.9 - 0.1 * robber as f32) * SHARES as f32 && own.free > 0 {
             Some(p)
         } else {
-            let last = self.players[p].ai_state.stock_target.filter(|&c| !spared(self, c));
+            let last = self.players[p].ai_state.stock_target.filter(|&c| self.rules.trading && !spared(self, c));
             last.or_else(|| rivals.iter().copied().filter(|&c| !spared(self, c)).min_by_key(|&c| cost_of(self, c)))
         };
         let Some(c) = target else { return };

@@ -14,9 +14,10 @@ pub struct Depot {
     /// `iSize`: 1 the smallest of a city's; an annex has none.
     pub size: u32,
     pub annex: bool,
-    /// Models of the building, and of its making (may be none).
+    /// Models of the building, and of its making (may be none); `fScale` of both.
     pub kfm: String,
     pub create: String,
+    pub scale: f32,
     /// How far it reaches for track that is there (`InfluenceRadius`).
     pub influence_radius: f32,
     pub build_cost: i64,
@@ -61,6 +62,7 @@ impl Depot {
             annex: false,
             kfm: String::new(),
             create: String::new(),
+            scale: 1.0,
             influence_radius: 0.0,
             build_cost: 0,
             max_passengers: 0,
@@ -78,6 +80,7 @@ impl Depot {
             }
         }
         number(d, "iSize", &mut self.size);
+        number(d, "fScale", &mut self.scale);
         number(d, "InfluenceRadius", &mut self.influence_radius);
         number(d, "BuildCost", &mut self.build_cost);
         number(d, "iMaxPassengers", &mut self.max_passengers);
@@ -107,7 +110,7 @@ pub struct Depots(Vec<Arc<Depot>>);
 impl Depots {
     /// `theirs`: the scenario's own list.
     pub fn load(install: &Path, theirs: Option<&Path>) -> Result<Self> {
-        let common = read_xml(&crate::files::file(install, "Assets/XML/RRT_Depots.xml"))?.tree;
+        let common = crate::lists::tree(install, "RRT_Depots.xml")?;
         let own = theirs.and_then(|p| read_xml(p).ok()).map(|x| x.tree);
         let mut all: Vec<Depot> = Vec::new();
         for list in std::iter::once(&common).chain(&own) {
@@ -228,12 +231,13 @@ mod tests {
         }
         let list = std::env::temp_dir().join(format!("smr-depots-{}.xml", std::process::id()));
         let kind = |size: u32, name: &str, cost: u32| {
-            format!("<Depot><iSize>{size}</iSize><szName>{name}</szName><BuildCost>{cost}</BuildCost></Depot>")
+            format!("<Depot><iSize>{size}</iSize><szName>{name}</szName><BuildCost>{cost}</BuildCost><fScale>1.3</fScale></Depot>")
         };
         std::fs::write(&list, format!("<RRTDepots>{}{}</RRTDepots>", kind(1, "Whistlestop", 25_000), kind(2, "Depot", 60_000))).unwrap();
         let mut world = World::load_us_east(&install).unwrap();
         world.depots = Depots::load(&install, Some(&list)).unwrap();
         let _ = std::fs::remove_file(&list);
+        assert_eq!(["Whistlestop", "Terminal"].map(|n| world.depots.called(n).unwrap().scale), [1.3, 1.0]);
         let at = Serves::City(0);
         assert_eq!(
             [world.new_station(at, 0), world.new_station(at, 1)].map(|d| (d.name.clone(), d.size, d.build_cost)),

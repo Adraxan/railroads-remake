@@ -157,6 +157,66 @@ pub fn held(boxes: &[Rect]) -> Option<usize> {
     boxes.iter().position(|&r| focus::on(r))
 }
 
+/// The drop-down boxes of a window that has many of them (ours): one at a time has the keys, and
+/// its list may be down over all the rest.
+#[derive(Default)]
+pub struct Boxes {
+    held: Option<usize>,
+    down: DropList,
+    /// Where the one with the keys stood in the last frame, and how many rows it has.
+    stood: Option<(Rect, usize)>,
+    /// The list was down when this frame began: its click is not for what lies under it.
+    busy: bool,
+    all: Vec<(Rect, Vec<String>, usize, bool)>,
+}
+
+impl Boxes {
+    /// A frame begins. Gives where the mouse is for everything else in the window: nowhere while a
+    /// list is down.
+    pub fn begin(&mut self, mouse: Vec2) -> Vec2 {
+        self.all.clear();
+        let Self { down, stood, .. } = self;
+        self.busy = stood.is_some_and(|(r, all)| down.holds(r, all, mouse));
+        if self.busy { Vec2::NEG_ONE } else { mouse }
+    }
+
+    /// Has a list the click and the keys of this frame?
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    /// The next box, with row `chosen` of `rows` in it.
+    pub fn one(&mut self, tex: &mut UiTex, r: Rect, rows: Vec<String>, chosen: usize, live: bool, mouse: Vec2) {
+        let how = if !live {
+            Combo::Off
+        } else if self.held == Some(self.all.len()) {
+            self.down.state(r, mouse)
+        } else {
+            DropList::SHUT.state(r, if self.busy { Vec2::NEG_ONE } else { mouse })
+        };
+        let label = rows.get(chosen).map_or(String::new(), |s| ui::dotted(s, r.w - 40.0, 14.0, ui::Face::Bold));
+        ui::combo(tex, r, &label, how);
+        self.all.push((r, rows, chosen, live));
+    }
+
+    /// All else is drawn: the list that is down, and the box in which another row was taken.
+    pub fn end(&mut self, tex: &mut UiTex, mouse: Vec2) -> Option<(usize, usize)> {
+        if let Some((r, rows, ..)) = self.held.and_then(|k| self.all.get(k)) {
+            let labels: Vec<&str> = rows.iter().map(String::as_str).collect();
+            self.down.draw(tex, *r, &labels, mouse);
+        }
+        if !self.busy {
+            let places: Vec<Rect> = self.all.iter().map(|b| b.0).collect();
+            self.held = held(&places).filter(|&k| self.all[k].3);
+        }
+        self.down.focus = self.held.is_some();
+        self.stood = self.held.and_then(|k| self.all.get(k)).map(|b| (b.0, b.1.len()));
+        let k = self.held?;
+        let (r, rows, chosen, _) = self.all.get(k)?;
+        self.down.update(*r, rows.len(), *chosen, mouse).map(|row| (k, row))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

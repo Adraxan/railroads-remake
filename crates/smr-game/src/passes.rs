@@ -3,7 +3,6 @@
 use crate::clouds::Clouds;
 use crate::direct::Paint;
 use crate::light::SUN;
-use crate::world::MAP_HALF;
 use anyhow::Result;
 use macroquad::miniquad::{PipelineParams, TextureWrap};
 use macroquad::prelude::*;
@@ -73,6 +72,8 @@ fn ground_square(to: &RenderTarget, at: [usize; 2], cut: usize, half: f32, what:
 pub struct Mosaic {
     pub picture: RenderTarget,
     square: RenderTarget,
+    /// From the middle of the map to its edges.
+    half: f32,
     /// Squares still to be drawn.
     left: usize,
 }
@@ -80,8 +81,8 @@ pub struct Mosaic {
 impl Mosaic {
     const CUT: usize = 4;
 
-    pub fn new(side: u32, what: impl FnOnce(Mat4, Vec3)) -> Self {
-        Self { picture: ground_picture(side, MAP_HALF, what), square: target(side / Self::CUT as u32, true), left: 0 }
+    pub fn new(side: u32, half: f32, what: impl FnOnce(Mat4, Vec3)) -> Self {
+        Self { picture: ground_picture(side, half, what), square: target(side / Self::CUT as u32, true), half, left: 0 }
     }
 
     /// Begin again with the first square.
@@ -97,7 +98,7 @@ impl Mosaic {
     pub fn go(&mut self, what: impl FnOnce(Mat4, Vec3)) {
         self.left -= 1;
         let at = [self.left % Self::CUT, self.left / Self::CUT];
-        ground_square(&self.square, at, Self::CUT, MAP_HALF, what);
+        ground_square(&self.square, at, Self::CUT, self.half, what);
         let [x, y] = at.map(|k| [k, k + 1].map(|k| 2.0 * k as f32 / Self::CUT as f32 - 1.0));
         let corner = |i: usize, j: usize| Vertex::new(x[i], y[j], 0.0, i as f32, j as f32, WHITE);
         let quad = Mesh {
@@ -255,8 +256,10 @@ fn fill(blend: &Material) {
 
 /// The sun's view of a square `2 * half` wide around `centre`.
 fn sun_view(centre: Vec3, half: f32) -> Mat4 {
-    let eye = centre + Vec3::from(SUN) * 10_000.0;
-    Mat4::orthographic_rh_gl(-half, half, -half, half, 200.0, 20_000.0) * Mat4::look_at_rh(eye, centre, Vec3::Z)
+    // (a wide one takes in ground far nearer to the sun and farther from it than its middle)
+    let out = (half * 0.8).max(10_000.0);
+    let eye = centre + Vec3::from(SUN) * out;
+    Mat4::orthographic_rh_gl(-half, half, -half, half, 200.0, out * 2.0) * Mat4::look_at_rh(eye, centre, Vec3::Z)
 }
 
 /// Direct3D 9 draws half a pixel lower and further right than it reads textures. With what

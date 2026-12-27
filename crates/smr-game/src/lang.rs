@@ -340,6 +340,20 @@ pub fn speak(install: &Path, code: &str) {
     WRITTEN.take();
 }
 
+/// While it lives texts stand as they are written. For windows of our own, where words that the
+/// original translates would stand among others that it does not know.
+pub struct Plain(Option<&'static Tongue>);
+
+pub fn plain() -> Plain {
+    Plain(TONGUE.take())
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        TONGUE.set(self.0);
+    }
+}
+
 /// The cities of the map that is played.
 pub fn cities<'a>(names: impl Iterator<Item = &'a String>) {
     CITIES.set(names.flat_map(|n| [n.clone(), n.to_uppercase()]).collect());
@@ -743,6 +757,18 @@ mod tests {
             });
             assert_eq!(without.collect::<Vec<_>>(), Vec::<&&str>::new(), "{code}");
         }
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn our_own_windows_stay_as_they_are_written() {
+        speak(&install_dir(), "DEU");
+        {
+            let _plain = plain();
+            let _within = plain();
+            assert_eq!(tr("Cancel"), "Cancel");
+        }
+        assert_eq!(tr("Cancel"), "Abbrechen");
     }
 
     #[test]

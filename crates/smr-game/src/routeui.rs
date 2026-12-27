@@ -12,11 +12,12 @@ use smr_game::game::Game;
 use smr_game::network::Serves;
 use smr_game::players::{kilometers, speed};
 use smr_game::train::{MAX_STOPS, engine_speed, engine_speed_with};
-use smr_game::world::MAP_HALF;
 
 /// Half the side of the land in the picture of the ground: half way between the map's and the whole
 /// terrain's.
-pub const SHOWN: f32 = MAP_HALF * 0.85 / 0.7;
+pub fn shown(game: &Game) -> f32 {
+    game.world.map_half() * 0.85 / 0.7
+}
 
 /// What a click on the routing screen hits.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -38,9 +39,10 @@ pub enum RouteHit {
     Change,
     Ok,
     Cancel,
-    /// Engine picker: previous / next engine, take it, leave.
+    /// Engine picker: previous / next engine, look for one, take it, leave.
     Previous,
     Next,
+    Find,
     Select,
     Back,
     /// A place that takes the click and does nothing.
@@ -77,14 +79,14 @@ fn below() -> f32 {
     row_rect(MAX_STOPS).y + 20.0
 }
 
-fn on_map(p: [f32; 3]) -> Vec2 {
+fn on_map(game: &Game, p: [f32; 3]) -> Vec2 {
     let r = frame();
-    let f = |v: f32| ((v / SHOWN + 1.0) * 0.5).clamp(0.0, 1.0);
+    let f = |v: f32| ((v / shown(game) + 1.0) * 0.5).clamp(0.0, 1.0);
     vec2(r.x + f(p[0]) * r.w, r.y + f(-p[1]) * r.h)
 }
 
-fn station_at(game: &Game, s: usize) -> Vec2 {
-    on_map(game.net.station_centre(s))
+pub fn station_at(game: &Game, s: usize) -> Vec2 {
+    on_map(game, game.net.station_centre(s))
 }
 
 /// The radius of a station's dot: a picture of 32 px in a city and of 24 beside an industry
@@ -487,7 +489,7 @@ fn draw_map(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, map: Option<&Textur
     // the track is part of the picture of the ground; without one it is drawn here
     if map.is_none() {
         for piece in &game.net.pieces {
-            let line: Vec<Vec2> = piece.curve.polyline(16).into_iter().map(on_map).collect();
+            let line: Vec<Vec2> = piece.curve.polyline(16).into_iter().map(|p| on_map(game, p)).collect();
             for w in line.windows(2) {
                 draw_line(w[0].x, w[0].y, w[1].x, w[1].y, 2.0, Color::from_rgba(95, 95, 110, 255));
             }
@@ -542,7 +544,7 @@ fn draw_map(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, map: Option<&Textur
             if left <= len && len > 0.0 {
                 let p = w[0].lerp(w[1], left / len);
                 if let Some(t) = tex.get("TrainIcon.tga") {
-                    stamp(&t, on_map([p.x, p.y, 0.0]), 20.0, 10.0);
+                    stamp(&t, on_map(game, [p.x, p.y, 0.0]), 20.0, 10.0);
                 }
                 break;
             }
@@ -657,16 +659,7 @@ fn draw_stop(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, metric: bool, c: R
             continue;
         }
         ui::button_if(r, "", true, on);
-        let sheet = if left > 0.0 { "CarIconSideViews.tga" } else { "CarIconSideViewsEmpty.tga" };
-        if let (Some(t), [x, y]) = (tex.get(sheet), game.world.goods[g].car_icon) {
-            draw_texture_ex(
-                &t,
-                r.x + 13.0,
-                r.y + 5.0,
-                WHITE,
-                DrawTextureParams { source: Some(Rect::new(x, y, 32.0, 16.0)), dest_size: Some(vec2(32.0, 16.0)), ..Default::default() },
-            );
-        }
+        car_in(game, tex, g, left <= 0.0, Rect::new(r.x + 13.0, r.y + 5.0, 32.0, 16.0));
         let n = format!("{left:.2}");
         ui::dropped(&n, ui::middle(&n, S, Face::Normal, r.x, r.w), r.y + 41.0, S, Face::Normal, INK, WHITE);
     }
@@ -703,17 +696,20 @@ fn draw_place_info(game: &Game, tex: &mut ui::UiTex, mouse: Vec2) {
         ("Converts", g.converts.len() as f32 * (arrow + 70.0)),
     ];
     let wide = rows.iter().map(|r| r.1).fold(ui::caps_width(head, 12.0).max(ui::caps_width(&name, TEXT) + 36.0), f32::max);
+    // (a place of a player's map may trade in more goods than there is room for)
+    let wide = wide.min(screen_width() - 60.0);
     let (w, h) = ((wide + 28.0).ceil(), 74.0 + rows.iter().filter(|r| r.1 > 0.0).count() as f32 * 34.0);
     let (at, half) = (station_at(game, s), dot(game, s));
     let beside = |at: f32, size: f32, end: f32| if at + half + size > end && at - half >= size { at - half - size } else { at + half };
-    let b = Rect::new(beside(at.x, w, screen_width()).round(), beside(at.y, h, screen_height()).round(), w, h);
+    let b =
+        Rect::new(beside(at.x, w, screen_width()).round().clamp(0.0, screen_width() - w), beside(at.y, h, screen_height()).round(), w, h);
     skin(tex, "routing/route_MouseOver_boxBLK.tga", b, [12.0, 33.0, 12.0, 12.0], Fill::Stretch, WHITE);
     let x = b.x + 14.0;
     ui::caps(head, x, b.y + 23.0, 12.0, WHITE);
     // a good of its own, or the city's sign
     match g.supplies[..] {
         [(only, _)] if g.demands.is_empty() && g.converts.is_empty() => {
-            ui::good_icon(&game.world.goods[only].name, x, b.y + 30.0, 32.0);
+            ui::good_icon(&game.world.goods[only], x, b.y + 30.0, 32.0);
         }
         _ => {
             if let Some(t) = tex.tga("GoodIcons/icon_city_32.tga") {
@@ -723,6 +719,7 @@ fn draw_place_info(game: &Game, tex: &mut ui::UiTex, mouse: Vec2) {
     }
     ui::caps(&name, x + 36.0, b.y + 44.0, TEXT, WHITE);
     let mut y = b.y + 62.0;
+    clip(Some(b));
     for (label, _) in rows.iter().filter(|r| r.1 > 0.0) {
         ui::caps(label, x, y + 12.0, 12.0, WHITE);
         let mut x = x;
@@ -755,6 +752,7 @@ fn draw_place_info(game: &Game, tex: &mut ui::UiTex, mouse: Vec2) {
         }
         y += 34.0;
     }
+    clip(None);
 }
 
 /// The right side of the screen: engine, stops, priority, what to do next.
@@ -931,15 +929,19 @@ pub fn can_pull(game: &Game, d: &BuyDialog, e: usize) -> bool {
 
 fn picker_hits(game: &Game, d: &BuyDialog) -> Vec<(Rect, RouteHit)> {
     let r = stat_rect();
-    let sale = game.engines_for_sale();
+    let sale = d.hall(game);
     let on = |on: bool, h: RouteHit| if on { h } else { RouteHit::Nothing };
     let cancel = ui::push_before(r.x + r.w - 24.0, r.y + r.h - 43.0, "Cancel");
-    vec![
+    let select = ui::push_before(cancel.x - 6.0, cancel.y, "Select");
+    let mut v = vec![
         (Rect::new(r.x + 24.0, r.y + 24.0, 58.0, 36.0), on(d.picking != sale.first().copied(), RouteHit::Previous)),
         (Rect::new(r.x + r.w - 82.0, r.y + 24.0, 58.0, 36.0), on(d.picking != sale.last().copied(), RouteHit::Next)),
-        (ui::push_before(cancel.x - 6.0, cancel.y, "Select"), on(d.picking.is_some_and(|e| can_pull(game, d, e)), RouteHit::Select)),
+        (select, on(d.picking.is_some_and(|e| can_pull(game, d, e)), RouteHit::Select)),
         (cancel, RouteHit::Back),
-    ]
+    ];
+    // the list to find one in (ours)
+    v.push((ui::push_before(select.x - 6.0, cancel.y, "List..."), RouteHit::Find));
+    v
 }
 
 /// The top speed of engine `e` by the number of cars, a line for each class of goods it takes
@@ -1010,7 +1012,7 @@ fn draw_picker(
     mouse: Vec2,
 ) {
     let e = &game.world.engines[engine];
-    let sale = game.engines_for_sale();
+    let sale = d.hall(game);
     let k = sale.iter().position(|&x| x == engine).unwrap_or(0);
     let hall: Vec<_> = sale.iter().map(|&k| &game.world.engines[k]).collect();
     match models.and_then(|m| m.roundhouse(&hall, k, get_frame_time())) {
@@ -1042,21 +1044,34 @@ fn draw_picker(
         rows.extend([("Trade-in Value:", money(-back)), ("Adjusted Cost:", money(price - back))]);
     }
     rows.extend([
-        ("Maintenance Cost:", money(e.maintenance)),
+        ("Maintenance Cost:", money(game.upkeep_of(0, e))),
         ("Maximum Speed:", speed(e.max_speed * 10.0, opts.metric)),
         ("Preferred Cargo:", e.preferred_cargo().to_string()),
     ]);
+    // ours: what it would do on the route that is planned
+    if let Some((_, fit)) = d.fits.iter().flatten().find(|f| f.0 == engine) {
+        let leaves = if can_pull(game, d, engine) { money((fit.leaves / 100.0).round() as i64 * 100) } else { "-".into() };
+        rows.extend([("Loaded Speed:", speed(fit.speed, opts.metric)), ("Yearly Profit:", leaves)]);
+    }
+    let step = if rows.len() > 6 { 16.0 } else { 18.0 };
     // two columns side by side, each as wide as its longest text with the shadow
     let widest = rows.iter().fold([0.0f32; 2], |w, r| [w[0].max(said(r.0, 14.0, Face::Bold)), w[1].max(said(&r.1, 14.0, Face::Bold))]);
     let end = r.x + 353.0 + widest[0].ceil() + widest[1].ceil() + 2.0;
     for (i, (label, value)) in rows.iter().enumerate() {
-        let y = top + 9.0 + i as f32 * 18.0;
+        let y = top + 9.0 + i as f32 * step;
         pale(label, r.x + 353.0, y, Face::Bold, At::Left);
         pale(value, end, y, Face::Bold, At::Right);
     }
-    for (((b, h), label), tip) in picker_hits(game, d).into_iter().zip(["<", ">", "Select", "Cancel"]).zip(tips::HALL) {
+    for (((b, h), label), tip) in picker_hits(game, d).into_iter().zip(["<", ">", "Select", "Cancel", "List..."]).zip(tips::HALL) {
         ui::button_if(b, label, h != RouteHit::Nothing, mouse);
         tips::over(b, mouse, tip);
+    }
+    // why it cannot be taken, or its place among those found (ours)
+    let low = |s: &str| pale(s, r.x + 24.0, r.y + r.h - 34.0, Face::Bold, At::Left);
+    if !can_pull(game, d, engine) {
+        low("Carries only passengers and mail. This route has freight.");
+    } else if !d.found.is_empty() {
+        low(&format!("{} of {} in the list", k + 1, sale.len()));
     }
 }
 

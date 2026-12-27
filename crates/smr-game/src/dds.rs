@@ -135,24 +135,38 @@ pub fn packed(bytes: &[u8]) -> Option<([u8; 4], Vec<(usize, usize, &[u8])>)> {
     (!all.is_empty()).then_some((kind, all))
 }
 
-/// One picture at the start of `data`, of the kind the file's `header` tells, and how many bytes
-/// it takes.
-fn level(header: &[u8], data: &[u8], width: usize, height: usize) -> Result<(Rgba, usize)> {
-    let bytes = header;
-    let pf_flags = u32le(bytes, 80);
-    let fourcc = &bytes[84..88];
-    let long;
-    let mut pixels = vec![0u8; width * height * 4];
-    if pf_flags & 4 != 0 {
+/// Can the picture be read in its full size?
+pub fn readable(bytes: &[u8]) -> bool {
+    size(bytes).and_then(|(width, height)| Ok(takes(bytes, width, height)?.0)).is_ok_and(|long| bytes.len() >= 128 + long)
+}
+
+/// How many bytes a picture takes, of the kind the file's `header` tells, and a DXT one's kind and block.
+fn takes(header: &[u8], width: usize, height: usize) -> Result<(usize, u8, usize)> {
+    let (flags, fourcc) = (u32le(header, 80), &header[84..88]);
+    if flags & 4 != 0 {
         let (block, kind) = match fourcc {
             b"DXT1" => (8, 1),
             b"DXT3" => (16, 3),
             b"DXT5" => (16, 5),
             _ => bail!("unsupported DDS fourcc {:?}", String::from_utf8_lossy(fourcc)),
         };
+        return Ok((width.div_ceil(4) * height.div_ceil(4) * block, kind, block));
+    }
+    match u32le(header, 88) {
+        bits @ (24 | 32) if flags & 0x40 != 0 => Ok((width * height * bits as usize / 8, 0, 0)),
+        _ => bail!("unsupported DDS pixel format"),
+    }
+}
+
+/// One picture at the start of `data`, of the kind the file's `header` tells, and how many bytes
+/// it takes.
+fn level(header: &[u8], data: &[u8], width: usize, height: usize) -> Result<(Rgba, usize)> {
+    let bytes = header;
+    let (long, kind, block) = takes(bytes, width, height)?;
+    ensure!(data.len() >= long, "DDS data truncated");
+    let mut pixels = vec![0u8; width * height * 4];
+    if kind != 0 {
         let (bw, bh) = (width.div_ceil(4), height.div_ceil(4));
-        long = bw * bh * block;
-        ensure!(data.len() >= long, "DDS data truncated");
         for by in 0..bh {
             for bx in 0..bw {
                 let b = &data[(by * bw + bx) * block..][..block];
@@ -174,18 +188,14 @@ fn level(header: &[u8], data: &[u8], width: usize, height: usize) -> Result<(Rgb
                 }
             }
         }
-    } else if pf_flags & 0x40 != 0 && u32le(bytes, 88) == 24 {
+    } else if u32le(bytes, 88) == 24 {
         // BGR
-        long = width * height * 3;
-        ensure!(data.len() >= long, "DDS data truncated");
         for (o, i) in pixels.chunks_exact_mut(4).zip(data.chunks_exact(3)) {
             o.copy_from_slice(&[i[2], i[1], i[0], 255]);
         }
-    } else if pf_flags & 0x40 != 0 && u32le(bytes, 88) == 32 {
-        long = width * height * 4;
-        ensure!(data.len() >= long, "DDS data truncated");
+    } else {
         let masks = [u32le(bytes, 92), u32le(bytes, 96), u32le(bytes, 100), u32le(bytes, 104)];
-        let has_alpha = pf_flags & 1 != 0;
+        let has_alpha = u32le(bytes, 80) & 1 != 0;
         for i in 0..width * height {
             let v = u32le(data, i * 4);
             for (k, m) in masks.iter().enumerate() {
@@ -196,8 +206,6 @@ fn level(header: &[u8], data: &[u8], width: usize, height: usize) -> Result<(Rgb
                 pixels[i * 4 + 3] = 255;
             }
         }
-    } else {
-        bail!("unsupported DDS pixel format");
     }
     Ok((Rgba { width, height, pixels }, long))
 }

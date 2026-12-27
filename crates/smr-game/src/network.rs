@@ -87,9 +87,6 @@ const TABLE: usize = 256;
 /// How far apart the points are at which two tracks are looked at for a crossing (version 1.1; 25
 /// in 1.0).
 const CROSS_STEP: f32 = 50.0;
-/// New track longer than `LONG` + 500 is laid in pieces of `LONG`: a third of the map's side
-/// (version 1.1).
-const LONG: f32 = 2.0 * crate::world::MAP_HALF / 3.0;
 /// Track that has not come to its end after so many cuts is refused; ten or so do for ends on the map.
 const MOST_CUTS: usize = 100;
 
@@ -618,6 +615,9 @@ pub struct Network {
     pub nodes: Vec<Node>,
     pub pieces: Vec<Piece>,
     pub stations: Vec<Station>,
+    /// What our way-finding knows of the track.
+    #[serde(skip)]
+    pub(crate) rail: crate::ways::Kept,
 }
 
 impl Network {
@@ -1296,7 +1296,8 @@ impl Network {
                 curves.push((Curve::new(p, h, end, h1).ok_or_else(|| anyhow::anyhow!("Too close to a crossing"))?, true, false));
             }
         }
-        let pieces = in_pieces(&curves);
+        // longer ones are laid in pieces of a third of the map's side (version 1.1)
+        let pieces = in_pieces(&curves, 2.0 * world.map_half() / 3.0);
         if let Some(why) = why.or(pieces.is_none().then_some("Turn too sharp")) {
             return Err(Refused { why, plan: curves.into_iter().map(|(c, over, _)| (c, over)).collect(), price: Vec::new() }.into());
         }
@@ -1753,6 +1754,9 @@ impl Network {
     /// Where the track it comes from is on the next station's list, only that one. Tracks in
     /// `busy` do not count at the first of them.
     pub fn plan_stops(&self, s0: usize, at: PieceId, stops: &[usize], busy: &[PieceId]) -> Option<Vec<Way>> {
+        if crate::ways::smart() {
+            return self.quickest_round(s0, &[at], stops, busy);
+        }
         self.plan_rest((s0, at), stops, busy, &mut Default::default())
     }
 
@@ -1771,6 +1775,11 @@ impl Network {
             rest.push(first);
         }
         rest.push(second);
+        if crate::ways::smart() {
+            let mut legs = self.quickest_round(first, &self.station_tracks(first), &rest, busy)?;
+            legs.pop();
+            return Some(legs);
+        }
         let mut best: Option<(f32, Vec<Way>)> = None;
         for at in self.station_tracks(first) {
             let Some(legs) = self.plan_stops(first, at, &rest, busy) else { continue };
@@ -1858,6 +1867,9 @@ impl Network {
     /// `goals`, on the start piece owner's track. Each step costs both pieces it joins, as in the
     /// original's table of routes.
     pub fn search(&self, starts: &[(PieceId, bool)], goals: &[PieceId]) -> Option<Vec<(PieceId, bool)>> {
+        if crate::ways::smart() {
+            return self.quickest(starts, goals);
+        }
         let (goal, _, prev) = self.explore(starts, |p, fwd| goals.contains(&p) && !starts.contains(&(p, fwd)));
         let mut cur = goal?;
         let mut path = vec![cur];
@@ -2006,16 +2018,16 @@ pub fn free_end_heading(start: [f32; 3], h0: f32, end: [f32; 3]) -> f32 {
     wrap((end[1] - (start[1] + c * h0.sin())).atan2(end[0] - (start[0] + c * h0.cos())))
 }
 
-/// A plan with all that is longer than `LONG` + 500 cut into pieces (version 1.1). What
+/// A plan with all that is longer than `long` + 500 cut into pieces (version 1.1). What
 /// is left after a cut is laid anew: where the track has to turn round for an end far behind it, that
 /// can be longer every time, and there would be no end to it. None then; the original has no limit.
-fn in_pieces(plan: &[(Curve, bool, bool)]) -> Option<Vec<(Curve, bool, bool)>> {
+fn in_pieces(plan: &[(Curve, bool, bool)], long: f32) -> Option<Vec<(Curve, bool, bool)>> {
     let mut plan = plan.to_vec();
     let (mut i, mut cuts) = (0, 0);
     while i < plan.len() {
         let c = &plan[i].0;
-        if c.length > LONG + 500.0 {
-            let t = LONG / c.length;
+        if c.length > long + 500.0 {
+            let t = long / c.length;
             let (a, m, b) = (c.point(0.0), c.point(t), c.point(1.0));
             let (ha, hm, hb) = (c.heading(0.0), c.heading(t), c.heading(1.0));
             if let (Some(x), Some(y)) = (Curve::new(a, ha, m, hm), Curve::new(m, hm, b, hb)) {
@@ -2142,7 +2154,14 @@ mod tests {
     /// map only when the one lies all but straight behind the other.
     #[test]
     fn long_track_has_an_end() {
-        let half = crate::world::MAP_HALF;
+        // the original's map and one with twice its sides
+        for half in [13_440.0f32, 26_880.0] {
+            long_track_ends_on(half);
+        }
+    }
+
+    fn long_track_ends_on(half: f32) {
+        let long = 2.0 * half / 3.0;
         let mut x = 7u64;
         let mut dice = move || {
             x ^= x << 13;
@@ -2164,14 +2183,14 @@ mod tests {
                 let h0 = wrap(if i % 2 == 0 { dice() * TAU } else { back + (dice() - 0.5) * 0.1 });
                 let h1 = if i % 4 < 2 { free_end_heading(a, h0, b) } else { dice() * TAU };
                 let Some(c) = Curve::new(a, h0, b, h1) else { continue };
-                let Some(pieces) = in_pieces(&[(c.clone(), false, false)]) else {
+                let Some(pieces) = in_pieces(&[(c.clone(), false, false)], long) else {
                     refused[off.min(1)] += 1;
-                    let long = (a[0] - b[0]).hypot(a[1] - b[1]);
-                    assert!(off > 0 || turn(h0, back) < 0.04 && long > 1.1 * 2.0 * half, "{a:?} {h0} -> {b:?} {h1}");
+                    let far = (a[0] - b[0]).hypot(a[1] - b[1]);
+                    assert!(off > 0 || turn(h0, back) < 0.04 && far > 1.1 * 2.0 * half, "{a:?} {h0} -> {b:?} {h1}");
                     continue;
                 };
                 // (cut at that share of t, which is not quite the length)
-                assert!(pieces.iter().all(|p| p.0.length < 1.5 * LONG));
+                assert!(pieces.iter().all(|p| p.0.length < 1.5 * long));
                 let ends = |c: &Curve| [(c.point(0.0), c.heading(0.0)), (c.point(1.0), c.heading(1.0))];
                 let joined =
                     |p: ([f32; 3], f32), q: ([f32; 3], f32)| (0..3).all(|k| (p.0[k] - q.0[k]).abs() < 1.0) && turn(p.1, q.1) < 1e-2;

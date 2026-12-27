@@ -4,7 +4,7 @@
 
 use crate::network::Curve;
 use crate::structures::{BRIDGE, CUT, FILL, GROUND, Sample};
-use crate::world::{GRID, VERTICAL_SCALE, World};
+use crate::world::{VERTICAL_SCALE, World};
 
 const R1: f32 = 120.0;
 const R2: f32 = 180.0;
@@ -13,9 +13,6 @@ const DROP: f32 = 10.0;
 const RAILS: f32 = 45.0;
 const WINDOW: i32 = 8;
 const CELL: f32 = 64.0;
-/// Grid origin: column 0 / row 0 in world units.
-const OX: f32 = -300.0 * CELL;
-const OY: f32 = 300.0 * CELL;
 /// `gravel.dds` (material 15).
 pub const GRAVEL: [u8; 3] = [128, 128, 128];
 
@@ -44,8 +41,11 @@ pub fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
 
 /// Conform the terrain to one track piece. Returns the rectangle written, if any.
 pub fn conform(world: &mut World, curve: &Curve, samples: &[Sample], mode: Mode) -> Option<Rect> {
-    if world.track_core.len() != GRID * GRID {
-        world.track_core = vec![false; GRID * GRID];
+    let grid = world.grid;
+    // grid origin: column 0 / row 0 in world units
+    let [ox, oy] = world.grid_to_world([0.0, 0.0]);
+    if world.track_core.len() != grid * grid {
+        world.track_core = vec![false; grid * grid];
     }
     let pts: Vec<([f32; 3], u8)> = samples
         .iter()
@@ -62,23 +62,23 @@ pub fn conform(world: &mut World, curve: &Curve, samples: &[Sample], mode: Mode)
     let n = curve.polyline(32);
     let max_x = n.iter().map(|p| p[0]).fold(f32::MIN, f32::max) + RAILS;
     let min_y = n.iter().map(|p| p[1]).fold(f32::MAX, f32::min) - RAILS;
-    let mut col_max = ((max_x + R1 - OX) / CELL) as i32;
-    if col_max < GRID as i32 - 1 {
+    let mut col_max = ((max_x + R1 - ox) / CELL) as i32;
+    if col_max < grid as i32 - 1 {
         col_max += 1;
     }
-    let mut row_max = ((OY - (min_y - R1)) / CELL) as i32;
-    if row_max < GRID as i32 - 1 {
+    let mut row_max = ((oy - (min_y - R1)) / CELL) as i32;
+    if row_max < grid as i32 - 1 {
         row_max += 1;
     }
-    let (col_max, row_max) = (col_max.min(GRID as i32), row_max.min(GRID as i32));
+    let (col_max, row_max) = (col_max.min(grid as i32), row_max.min(grid as i32));
     let max0 = |v: i32| if v < 1 { 0 } else { v };
     let window = |p: [f32; 3]| {
-        let cc = ((p[0] - OX) / CELL + 0.5) as i32;
-        let rc = (0.5 - (p[1] - OY) / CELL) as i32;
+        let cc = ((p[0] - ox) / CELL + 0.5) as i32;
+        let rc = (0.5 - (p[1] - oy) / CELL) as i32;
         (max0(cc - WINDOW)..(cc + WINDOW).min(col_max), max0(rc - WINDOW)..(rc + WINDOW).min(row_max))
     };
     let d2 = |p: [f32; 3], col: i32, row: i32| {
-        let (gx, gy) = (OX + col as f32 * CELL, OY - row as f32 * CELL);
+        let (gx, gy) = (ox + col as f32 * CELL, oy - row as f32 * CELL);
         (p[1] - gy).powi(2) + (p[0] - gx).powi(2)
     };
     // pass 0: the nearest sample per cell, and how many samples take the cell in
@@ -104,7 +104,7 @@ pub fn conform(world: &mut World, curve: &Curve, samples: &[Sample], mode: Mode)
     for (at, (d, k, times)) in cells.into_iter().enumerate() {
         let Some(&(np, class)) = pts.get(k) else { continue };
         let (col, row) = (left as usize + at % wide, top as usize + at / wide);
-        let i = World::index(col, row);
+        let i = world.index(col, row);
         let fresh = world.reshaped.insert(i);
         if let Some(j) = world.terrain_journal.as_mut() {
             j.push(Saved {
@@ -187,7 +187,7 @@ pub fn export(world: &World) -> Vec<Cell> {
 
 /// Put exported cells onto a freshly loaded map; returns the rectangle written.
 pub fn import(world: &mut World, cells: &[Cell]) -> Option<Rect> {
-    let n = GRID * GRID;
+    let n = world.grid * world.grid;
     if world.track_core.len() != n {
         world.track_core = vec![false; n];
     }
@@ -204,7 +204,7 @@ pub fn import(world: &mut World, cells: &[Cell]) -> Option<Rect> {
             *r = rock;
         }
         world.reshaped.insert(i);
-        let (col, row) = (i % GRID, i / GRID);
+        let (col, row) = (i % world.grid, i / world.grid);
         rect = union(rect, Some((col, col + 1, row, row + 1)));
     }
     if let Some(r) = rect {
@@ -238,7 +238,7 @@ pub fn end(world: &mut World, undo: bool) {
     if undo {
         let mut rect = None;
         for s in j.into_iter().rev() {
-            let (col, row) = (s.i % GRID, s.i / GRID);
+            let (col, row) = (s.i % world.grid, s.i / world.grid);
             rect = union(rect, Some((col, col + 1, row, row + 1)));
             world.source[s.i] = s.source;
             world.material[s.i] = s.material;
@@ -260,7 +260,7 @@ pub fn end(world: &mut World, undo: bool) {
 mod tests {
     use super::*;
     use crate::game::Game;
-    use crate::world::{World, install_dir, world_to_grid};
+    use crate::world::{World, install_dir};
 
     #[test]
     #[ignore = "needs the original game"]
@@ -308,8 +308,8 @@ mod tests {
         for p in &g.net.pieces {
             for k in 0..=20 {
                 let q = p.curve.point(k as f32 / 20.0);
-                let gp = world_to_grid([q[0], q[1]]);
-                let i = World::index(gp[0].round() as usize, gp[1].round() as usize);
+                let gp = g.world.to_grid([q[0], q[1]]);
+                let i = g.world.index(gp[0].round() as usize, gp[1].round() as usize);
                 if g.world.track_core[i] {
                     let h = g.world.heights[i];
                     // (the height comes from the nearest sample, up to 120 units along a sloping track)

@@ -32,7 +32,8 @@ fn has_logo(p: &SubMesh) -> bool {
 fn dressed(assets: &Assets, p: &SubMesh, dress: Option<Dress>) -> Names {
     let own = [&p.texture, &p.normal_map, &p.spec_map, &p.env_mask].map(Clone::clone);
     let Some((skin, logo)) = dress else { return own };
-    if has_logo(p) {
+    // (an engine of a mod may come with a logo of its own, which is the first there)
+    if has_logo(p) && (logo > 1 || own[0].as_ref().is_some_and(|t| t.eq_ignore_ascii_case("train_decal_1.dds"))) {
         let [_, normals, _, mask] = own;
         let (logo, shine) = (logo.max(1), |of: &str| format!("train_decal_{of}_spec.dds"));
         let shine = Some(shine(&logo.to_string())).filter(|s| assets.contains(s)).unwrap_or_else(|| shine("default"));
@@ -103,12 +104,7 @@ pub struct ModelCache {
 /// A picture of the game, and its smaller versions if its file has them.
 pub(crate) fn decode_texture(assets: &Assets, name: &str) -> Option<Vec<dds::Rgba>> {
     let bytes = assets.read(name).ok()?;
-    if name.to_lowercase().ends_with(".dds") {
-        dds::levels(&bytes).ok()
-    } else {
-        let img = smr_assets::tga::decode_tga32(&bytes).ok()?;
-        Some(vec![dds::Rgba { width: img.width as usize, height: img.height as usize, pixels: img.pixels }])
-    }
+    if name.to_lowercase().ends_with(".dds") { dds::levels(&bytes).ok() } else { Some(vec![crate::tga::decode(&bytes)?]) }
 }
 
 fn texture_of(assets: &Assets, name: &str) -> Option<Texture2D> {
@@ -262,6 +258,18 @@ impl ModelCache {
             })
             .count() as u8
             + 1
+    }
+
+    /// Drop a body that is no more and the pictures of its model, as far as no other shows them.
+    pub fn forget(&mut self, body: &Rc<Body>) {
+        self.bodies.retain(|_, b| !b.as_ref().is_some_and(|b| Rc::ptr_eq(b, body)));
+        // (its own pictures and those of its skins)
+        let stem = |t: &str| t.to_lowercase().trim_end_matches(".dds").to_string();
+        let own: Vec<String> = body.model.parts.iter().filter_map(|p| p.texture.as_deref().map(stem)).collect();
+        self.textures.retain(|k, _| {
+            !own.iter().any(|t| stem(k).strip_prefix(t.as_str()).is_some_and(|more| more.is_empty() || more.starts_with("_v")))
+        });
+        self.maps.retain(|_, m| Rc::strong_count(m) > 1);
     }
 
     /// An engine in its skin and logo (Customize Train), with its animations, for per-frame posing.
@@ -580,6 +588,8 @@ struct InstUniforms {
 
 struct InstDraw {
     mesh: Mesh,
+    /// Of fewer corners, to be seen from far out.
+    far: Option<Mesh>,
     pictures: [u32; 9],
     group: usize,
     weights: [f32; 4],
@@ -760,19 +770,22 @@ impl ModelCache {
                 let verts: Vec<Packed> =
                     (0..p.positions.len()).map(|k| Packed::new(p.positions[k], p.uvs[k], p.normals[k], colors[k])).collect();
                 let idx: Vec<u32> = p.triangles.iter().flatten().copied().collect();
-                prepared.push((verts, idx, slots, maps, weights));
+                let far = if clutter { crate::far::fewer(&p.positions, &idx) } else { Vec::new() };
+                prepared.push((verts, idx, far, slots, maps, weights));
             }
             let set = InstSet::new([m.min.into(), m.max.into()], &g.instances, clutter);
             let copies = set.buffer.clone();
             sets.push(set);
-            for (verts, idx, slots, maps, weights) in prepared {
+            for (verts, idx, far, slots, maps, weights) in prepared {
                 if idx.is_empty() {
                     continue;
                 }
                 let pictures =
                     [&slots[0], &slots[1], &slots[2], &slots[3], &maps[0], &maps[1], &maps[2], &maps[3], &self.cube].map(picture);
+                let corners = Rc::new(Buffer::new(&verts, false));
                 draws.push(InstDraw {
-                    mesh: Mesh::new(vec![Rc::new(Buffer::new(&verts, false)), copies.clone()], &idx),
+                    far: (!far.is_empty()).then(|| Mesh::new(vec![corners.clone(), copies.clone()], &far)),
+                    mesh: Mesh::new(vec![corners, copies.clone()], &idx),
                     pictures,
                     group: sets.len() - 1,
                     weights,
@@ -826,7 +839,7 @@ impl Instanced {
                     solid,
                     chosen: self.chosen.map_or(-1.0, |c| c as f32),
                 });
-                pen.draw(&d.mesh, seen.1[d.group]);
+                pen.draw(d.far.as_ref().filter(|_| crate::far::out()).unwrap_or(&d.mesh), seen.1[d.group]);
             }
         });
     }

@@ -853,7 +853,19 @@ impl Monkey {
                 ]);
                 self.todo.extend(d.map(Do::Deed));
             }
-            94 | 95 => self.strike(KeyCode::Escape, None),
+            94 => self.strike(KeyCode::Escape, None),
+            95 => {
+                // the rules of the game, and what is done at once there
+                self.strike(KeyCode::Escape, None);
+                self.strike(KeyCode::R, Some(KeyCode::LeftControl));
+                self.todo.push_back(Do::Rest(3));
+                for _ in 0..4 + self.dice.below(16) {
+                    self.click(Do::Spot);
+                    self.todo.push_back(Do::Rest(1));
+                }
+                let end = self.dice.one(&[KeyCode::Enter, KeyCode::Enter, KeyCode::Escape]);
+                self.strike(end.unwrap_or(KeyCode::Escape), None);
+            }
             96 if self.dice.below(3) == 0 => {
                 let was = (screen_width() as u32, screen_height() as u32);
                 self.todo.push_back(Do::Size(self.dice.one(&[None, None, Some((640, 480)), Some((320, 700)), Some((900, 160))]).flatten()));

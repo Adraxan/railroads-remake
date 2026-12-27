@@ -281,6 +281,8 @@ fn random_play_keeps_track_and_trains_whole() {
     let (seeds, moves) = asked.split_once(',').map(|(a, b)| (a.parse::<u64>().unwrap(), b.parse().unwrap())).unwrap();
     let world = World::load_scenario(&install, &std::env::var("SMR_FUZZ_MAP").unwrap_or_else(|_| "US_East".into())).unwrap();
     let mut bad = Vec::new();
+    // (by our rules for trains; the tests below go by the original's)
+    let _smart = crate::ways::Smart::on();
     let only = std::env::var("SMR_FUZZ_ONLY").ok().and_then(|x| x.parse::<u64>().ok());
     for seed in (1..=seeds).filter(|&s| only.is_none_or(|o| o == s)) {
         let w = world.clone();
@@ -304,6 +306,22 @@ fn a_route_changed_at_a_stop_keeps_the_train_on_it() {
     }
     let world = World::load_scenario(&install, "US_Northwest").unwrap();
     play(world, 12, 160).unwrap();
+}
+
+/// The times reckoned are those of the pieces they are written to, also when a train takes a plan
+/// by which it stands at its stop already, and when it is so long that it stands past the next one.
+#[test]
+#[ignore = "needs the original game"]
+fn the_times_of_a_plan_are_those_of_its_way() {
+    let install = crate::world::install_dir();
+    if !install.exists() {
+        return;
+    }
+    let world = World::load_scenario(&install, "US_East").unwrap();
+    let _smart = crate::ways::Smart::on();
+    for seed in [17, 80] {
+        play(world.clone(), seed, 160).unwrap();
+    }
 }
 
 /// Deleting track behind a train with no way on cut off its way back: it shuttled on the stub

@@ -3,7 +3,7 @@
 use crate::events::{Page, Paper};
 use crate::game::Game;
 use crate::network::Serves;
-use crate::world::{City, city_tagged, display_name};
+use crate::world::{City, city_tagged};
 use smr_data::XmlElement;
 
 /// One `<Condition>` of an era, its words in any letter case. Cities are numbers in [`crate::world::World::cities`]; `None`
@@ -155,7 +155,7 @@ fn parse_condition(c: &XmlElement, cities: &[City]) -> Condition {
             num(c, "iPercentage").unwrap_or(50),
         ),
         "speedrecord" => Goal::SpeedRecord {
-            engine: unless("ANY_TRAIN", c.value("szTrainTagName")).map(display_name),
+            engine: unless("ANY_TRAIN", c.value("szTrainTagName")).map(crate::world::engine_id),
             stops: [city(c.value("szStop1")), city(c.value("szStop2"))],
             good: unless("ANY_GOOD", c.value("szGood")).map(str::to_string),
             speed: num(c, "fSpeed").unwrap_or(0.0),

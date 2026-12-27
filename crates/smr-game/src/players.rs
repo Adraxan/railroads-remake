@@ -1,9 +1,11 @@
-//! Railroads (players): the human and up to three AI rivals.
+//! Railroads (players): the human and up to ten AI rivals (the original has three).
 
 use crate::network::START_CASH;
 
-/// Most players in a game (setup slots, 4×4 stock matrices).
-pub const MAX_PLAYERS: usize = 4;
+/// Most AI rivals in a game (ours; the original stops at three).
+pub const MAX_RIVALS: usize = 10;
+/// Most players in a game (setup slots, stock matrices).
+pub const MAX_PLAYERS: usize = MAX_RIVALS + 1;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Player {

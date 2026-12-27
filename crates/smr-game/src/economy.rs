@@ -210,7 +210,13 @@ pub struct Market {
     pub event_accel: f32,
     #[serde(default)]
     pub event_decel: f32,
+    /// Loads a year brought lately, over some two years (ours, for `worth.rs`).
+    #[serde(default)]
+    pub brought: f32,
 }
+
+/// World ticks over which `Market::brought` forgets.
+const BROUGHT: f32 = 384.0;
 
 fn one() -> f32 {
     1.0
@@ -223,10 +229,21 @@ fn idle() -> i32 {
 impl Market {
     /// Scenario start: A = 0, B = C = Σ 4·(level + 1) over producers of the good.
     pub fn start(capacity: f32) -> Self {
-        Self { a: 0.0, b: capacity, c: capacity, event_mult: 1.0, event_target: 1.0, event_count: -1, event_accel: 0.0, event_decel: 0.0 }
+        Self {
+            a: 0.0,
+            b: capacity,
+            c: capacity,
+            event_mult: 1.0,
+            event_target: 1.0,
+            event_count: -1,
+            event_accel: 0.0,
+            event_decel: 0.0,
+            brought: 0.0,
+        }
     }
-    pub fn tick(&mut self) {
-        self.b = (self.b + DEMAND_PER_TICK).clamp(0.0, self.c);
+    pub fn tick(&mut self, demand: f32) {
+        self.b = (self.b + DEMAND_PER_TICK * demand).clamp(0.0, self.c);
+        self.brought -= self.brought / BROUGHT;
         // event multiplier: toward the target while the countdown runs, then back to 1
         if self.event_count != -1 {
             self.event_count -= 1;
@@ -249,6 +266,7 @@ impl Market {
     }
     pub fn delivered(&mut self, amount: f32) {
         self.b = (self.b - amount).clamp(0.0, self.c);
+        self.brought += amount * 192.0 / BROUGHT;
     }
 }
 
@@ -271,7 +289,7 @@ mod tests {
             max_price: 12000.0,
             color: [0; 3],
             titles: Default::default(),
-            car_icon: [0.0; 2],
+            pictures: Default::default(),
             place: 0,
             before: 0,
         }

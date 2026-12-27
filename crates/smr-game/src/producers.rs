@@ -13,6 +13,9 @@ pub struct Recipe {
     pub max: f32,
     pub stock_in: f32,
     pub stock_out: f32,
+    /// Loads a year worked up lately, over some year (ours, for `worth.rs`).
+    #[serde(default)]
+    pub worked: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -58,6 +61,9 @@ impl Producer {
     }
 }
 
+/// World ticks over which `Recipe::worked` forgets.
+const WORKED: f32 = 192.0;
+
 /// Result of a growth score change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Growth {
@@ -78,7 +84,7 @@ pub fn recipe(world: &World, def: &RecipeDef, max: f32) -> Option<Recipe> {
     if input.is_none() && output.is_none() {
         return None;
     }
-    Some(Recipe { input, output, ratio: def.ratio, max, stock_in: 0.0, stock_out: 0.0 })
+    Some(Recipe { input, output, ratio: def.ratio, max, stock_in: 0.0, stock_out: 0.0, worked: 0.0 })
 }
 
 /// All producers: cities first (index = city index), then industries
@@ -197,16 +203,22 @@ impl Producer {
 
     /// One world tick of every recipe.
     pub fn tick(&mut self, years: u32, markets: &mut [Market]) {
-        let x = ((self.level as f32 * (1.0 / 3.0) * 0.25 + 0.2) * production_multiplier(years)) * 0.05;
+        self.tick_by(production_multiplier(years), markets);
+    }
+
+    pub fn tick_by(&mut self, much: f32, markets: &mut [Market]) {
+        let x = ((self.level as f32 * (1.0 / 3.0) * 0.25 + 0.2) * much) * 0.05;
         for r in &mut self.recipes {
             let mut out = match r.input {
                 None => x * r.ratio,
                 Some(_) => {
+                    r.worked -= r.worked / WORKED;
                     if r.stock_in <= 0.0 {
                         continue;
                     }
                     let take = x.min(r.stock_in);
                     r.stock_in -= take;
+                    r.worked += take * 192.0 / WORKED;
                     if r.output.is_none() {
                         continue; // city demand: consumption only
                     }
@@ -259,8 +271,27 @@ mod tests {
     use super::*;
 
     fn town_passengers() -> Producer {
-        let r = Recipe { input: None, output: Some(0), ratio: 0.33, max: 4.0, stock_in: 0.0, stock_out: 0.0 };
+        let r = Recipe { input: None, output: Some(0), ratio: 0.33, max: 4.0, stock_in: 0.0, stock_out: 0.0, worked: 0.0 };
         Producer::new(Owner::City(0), "T".into(), 1, false, [0.0; 3], vec![r])
+    }
+
+    #[test]
+    fn a_works_counts_what_it_gets_through_in_a_year() {
+        let r = Recipe { input: Some(0), output: Some(1), ratio: 0.5, max: 4.0, stock_in: 0.0, stock_out: 0.0, worked: 0.0 };
+        let mut p = Producer::new(Owner::Industry(0), String::new(), 1, false, [0.0; 3], vec![r]);
+        let mut markets = vec![Market::start(8.0), Market::start(8.0)];
+        // three loads a year for ten of them, nobody fetching what it makes
+        for tick in 0..1_920 {
+            if tick % 64 == 0 {
+                p.receive(0, 1.0);
+            }
+            p.tick(0, &mut markets);
+        }
+        assert!((p.recipes[0].worked - 3.0).abs() < 0.6, "{}", p.recipes[0].worked);
+        for _ in 0..1_536 {
+            p.tick(0, &mut markets);
+        }
+        assert!(p.recipes[0].worked < 0.1);
     }
 
     #[test]
@@ -277,7 +308,7 @@ mod tests {
     #[test]
     fn processing_takes_input_and_caps_output() {
         // steel mill: Coal -> Steel, ratio 1, storage 8
-        let r = Recipe { input: Some(0), output: Some(1), ratio: 1.0, max: 8.0, stock_in: 0.0, stock_out: 7.99 };
+        let r = Recipe { input: Some(0), output: Some(1), ratio: 1.0, max: 8.0, stock_in: 0.0, stock_out: 7.99, worked: 0.0 };
         let mut p = Producer::new(Owner::Industry(0), "S".into(), 0, true, [0.0; 3], vec![r]);
         let mut m = vec![Market::start(8.0); 2];
         p.tick(0, &mut m);
@@ -371,7 +402,7 @@ mod tests {
 
     #[test]
     fn industry_grows_at_threshold_and_keeps_storage_on_decline() {
-        let r = Recipe { input: Some(0), output: Some(1), ratio: 1.0, max: 8.0, stock_in: 0.0, stock_out: 0.0 };
+        let r = Recipe { input: Some(0), output: Some(1), ratio: 1.0, max: 8.0, stock_in: 0.0, stock_out: 0.0, worked: 0.0 };
         let mut p = Producer::new(Owner::Industry(0), "S".into(), 0, true, [0.0; 3], vec![r]);
         assert_eq!(p.add_growth(-5.0, 3), Growth::None, "L 0 ignores losses");
         assert_eq!(p.growth, 0.0);
@@ -381,7 +412,7 @@ mod tests {
         assert_eq!(p.add_growth(-150.5, 3), Growth::Shrank);
         assert_eq!((p.level, p.recipes[0].max), (0, 10.0), "storage is not lowered");
         // rural: x·1.25, storage 4(L+1)
-        let r = Recipe { input: None, output: Some(1), ratio: 1.0, max: 4.0, stock_in: 0.0, stock_out: 0.0 };
+        let r = Recipe { input: None, output: Some(1), ratio: 1.0, max: 4.0, stock_in: 0.0, stock_out: 0.0, worked: 0.0 };
         let mut farm = Producer::new(Owner::Industry(1), "F".into(), 0, false, [0.0; 3], vec![r]);
         assert_eq!(farm.add_growth(40.1, 3), Growth::Grew);
         assert_eq!(farm.recipes[0].max, 8.0);

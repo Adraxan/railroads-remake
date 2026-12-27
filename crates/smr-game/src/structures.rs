@@ -101,17 +101,17 @@ pub struct Sample {
 }
 
 fn load_types(install: &Path, assets: &Assets, file: &str, tag: &str, scenario: &Path, default_tol: f32) -> Result<(f32, Vec<StructType>)> {
-    let xml = read_xml(&crate::files::file(install, &format!("Assets/XML/{file}")))?;
-    let tol = xml.tree.number::<f32>("nTolerance")?.unwrap_or(default_tol);
+    let xml = crate::lists::tree(install, file)?;
+    let tol = xml.number::<f32>("nTolerance")?.unwrap_or(default_tol);
     let allowed: Vec<String> = if scenario.exists() {
         read_xml(scenario)?.tree.named(tag).filter_map(|b| b.value("szName")).map(str::to_string).collect()
     } else {
         Vec::new()
     };
     let mut out = Vec::new();
-    for b in xml.tree.named(tag) {
+    for b in xml.named(tag) {
         let Some(name) = b.value("szName") else { continue };
-        if !allowed.is_empty() && !allowed.iter().any(|a| a == name) {
+        if !allowed.is_empty() && !allowed.iter().any(|a| a.eq_ignore_ascii_case(name)) {
             continue;
         }
         let num = |k: &str, d: f32| b.number::<f32>(k).ok().flatten().unwrap_or(d);

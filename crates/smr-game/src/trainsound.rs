@@ -7,7 +7,6 @@ use macroquad::prelude::*;
 use smr_game::game::Game;
 use smr_game::structures::Kind;
 use smr_game::train::{Train, TrainState};
-use smr_game::world::read_xml;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -147,13 +146,13 @@ fn behind(t: &Train) -> Vec<f32> {
 
 impl TrainSounds {
     pub fn new(install: &Path) -> Self {
-        let xml = |name: &str| read_xml(&smr_game::files::file(install, &format!("Assets/XML/{name}"))).ok();
+        let xml = |name: &str| smr_game::lists::tree(install, name).ok();
         let mut it = Self { joints: [160.0, 170.0], squeals: [350.0, 250.0, 150.0], tunnel: 1.0, ..Default::default() };
         let number = |s: Option<&str>| s.and_then(|v| v.trim_end_matches('f').parse::<f32>().ok());
         if let Some(x) = xml("RRT_Trains.xml") {
             let own = |name: &str| {
                 let mut all = Vec::new();
-                x.tree.descendants(name, &mut all);
+                x.descendants(name, &mut all);
                 number(all.first().map(|n| n.text.trim()))
             };
             for (field, name) in it.joints.iter_mut().zip(["ClackOffset", "SecondClackOffset"]) {
@@ -162,7 +161,7 @@ impl TrainSounds {
             for (field, name) in it.squeals.iter_mut().zip(["SlightSquealOffset", "AverageSquealOffset", "SharpSquealOffset"]) {
                 *field = own(name).filter(|v| *v > 0.0).unwrap_or(*field);
             }
-            for n in x.tree.named("Train") {
+            for n in x.named("Train") {
                 let text = |k: &str| n.value(k).unwrap_or("").to_string();
                 let some = |k: &str| Some(text(k)).filter(|s| !s.is_empty());
                 let sounds = EngineSounds {
@@ -179,33 +178,33 @@ impl TrainSounds {
                     clack: [text("szGroundClackSound"), text("szBridgeClackSound")],
                     squeal: [text("szSlightAngleSqueal"), text("szAverageAngleSqueal"), text("szSharpAngleSqueal")],
                 };
-                it.engines.insert(smr_game::world::display_name(n.value("szName").unwrap_or("")), sounds);
+                it.engines.insert(smr_game::world::engine_id(n.value("szName").unwrap_or("")), sounds);
             }
         }
         if let Some(x) = xml("RRT_TrainCars.xml") {
             // every wagon and tender has the same two
             let first = |name: &str| {
                 let mut all = Vec::new();
-                x.tree.descendants(name, &mut all);
+                x.descendants(name, &mut all);
                 all.first().map(|n| n.text.trim().to_string()).unwrap_or_default()
             };
             it.car_clack = [first("szGroundClackSound"), first("szBridgeClackSound")];
         }
         if let Some(x) = xml("RRT_Bridges.xml") {
-            for b in x.tree.named("Bridge") {
+            for b in x.named("Bridge") {
                 let clack = match b.value("szType") {
                     Some("Masonry") => "szStoneBridgeClack",
                     Some("Wood") => "szWoodBridgeClack",
                     _ => "szMetalBridgeClack",
                 };
-                if let (Some(name), Some(clack)) = (b.value("szName"), x.tree.value(clack)) {
+                if let (Some(name), Some(clack)) = (b.value("szName"), x.value(clack)) {
                     it.bridges.insert(name.to_string(), clack.to_string());
                 }
             }
         }
         if let Some(x) = xml("RRT_Tunnels.xml") {
             let mut all = Vec::new();
-            x.tree.descendants("fVolumeScale", &mut all);
+            x.descendants("fVolumeScale", &mut all);
             it.tunnel = number(all.first().map(|n| n.text.trim())).unwrap_or(1.0);
         }
         it

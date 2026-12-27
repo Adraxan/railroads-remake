@@ -40,6 +40,7 @@ mod citylist;
 mod debug;
 mod decal;
 mod droplist;
+mod enginesui;
 mod fame;
 mod field;
 mod focus;
@@ -48,8 +49,10 @@ mod hold;
 mod labels;
 mod loading;
 mod log;
+mod mapsui;
 mod monkey;
 mod naming;
+mod nowui;
 mod pace;
 mod paper;
 mod perf;
@@ -59,8 +62,10 @@ mod quit;
 mod reel;
 mod reports;
 mod routeui;
+mod rulesui;
 mod saves;
 mod screen;
+mod script;
 mod slide;
 mod tips;
 mod toolui;
@@ -86,7 +91,7 @@ fn conf() -> macroquad::conf::Conf {
     let (window_width, window_height) = asked_size().map_or((opts.window.0 as i32, opts.window.1 as i32), |(w, h)| (w as i32, h as i32));
     macroquad::conf::Conf {
         miniquad_conf: Conf {
-            window_title: "railroads-re".into(),
+            window_title: "railroads-re experimental".into(),
             window_width,
             window_height,
             high_dpi: true,
@@ -120,11 +125,26 @@ const OVER_GROUND: f32 = 300.0;
 const RIDE_START: f32 = 5000.0;
 const RIDE_DIST: [f32; 2] = [1500.0, 6000.0];
 
-/// Tilt at distance `d`: 35 degrees far out, flatter close in.
+/// Tilt at distance `d`: 35 degrees far out, flatter close in. Beyond the original's
+/// limit it goes on to look down on the map.
 fn camera_pitch(d: f32) -> f32 {
-    let u = d / DIST[1];
+    let u = (d / DIST[1]).min(1.0);
     let k = u.sqrt() + 0.75 * u * ((1.0 - u) * u.powf(0.25)).sin();
-    35f32.to_radians() * k.clamp(0.0, 1.0)
+    35f32.to_radians() * k.clamp(0.0, 1.0) + 27f32.to_radians() * (beyond(d) / 3.0).min(1.0)
+}
+
+/// How far distance `d` is beyond the original's limit, counted in that.
+fn beyond(d: f32) -> f32 {
+    (d / DIST[1] - 1.0).max(0.0)
+}
+
+/// How far out the map's camera goes by the option for it (this branch only).
+fn farthest(zoom_out: u8, map_half: f32) -> f32 {
+    match zoom_out {
+        0 => DIST[1],
+        1 => 2.0 * DIST[1],
+        _ => 4.2 * map_half,
+    }
 }
 
 /// Orbit camera around a ground point, like the original's strategy view.
@@ -209,7 +229,7 @@ impl Cam {
         self.dist += (self.goal.1 - self.dist) * (dt.min(0.5) * 2.0).min(1.0);
         self.pitch = camera_pitch(self.dist);
         self.clear_ground(world);
-        (main.target, main.dist, main.free) = (p, self.dist.clamp(DIST[0], DIST[1]), false);
+        (main.target, main.dist, main.free) = (p, self.dist.max(DIST[0]), false);
         (main.goal.0, main.goal.1) = (p.truncate(), main.dist);
     }
 
@@ -232,7 +252,17 @@ impl Cam {
         let k = 4000.0 * (1.0 + 0.5 * (self.dist - DIST[0]) / (DIST[1] - DIST[0]));
         let (c, ahead) = (self.target.truncate(), f * self.pitch.cos());
         let (near, far) = (c - ahead * k * 0.5, c + ahead * k);
-        [near - r * k * 0.33, near + r * k * 0.33, far + r * k * 0.9, far - r * k * 0.9].map(|p| p.to_array())
+        let fixed = [near - r * k * 0.33, near + r * k * 0.33, far + r * k * 0.9, far - r * k * 0.9];
+        // from farther out than the original goes what is really seen
+        let slope = (screen_height() / screen_width()).atan();
+        let [wide, high] = [slope.cos(), slope.sin()].map(|k| k * 22.5f32.to_radians().tan());
+        let (sin, cos) = self.pitch.sin_cos();
+        let seen = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y): (f32, f32)| {
+            let to = f * (cos + sin * high * y) + r * wide * x;
+            c - f * cos * self.dist + to * (self.dist * sin / (sin - cos * high * y).max(0.05))
+        });
+        let share = (beyond(self.dist) * 2.0).min(1.0);
+        std::array::from_fn(|i| fixed[i].lerp(seen[i], share).to_array())
     }
 
     fn forward2(&self) -> Vec2 {
@@ -250,7 +280,7 @@ impl Cam {
             up: Vec3::Z,
             fovy: half * 2.0,
             z_near: (self.dist * 0.02).max(5.0),
-            z_far: 150_000.0,
+            z_far: (self.dist * 2.0).max(150_000.0),
             ..Default::default()
         }
     }
@@ -321,7 +351,7 @@ fn move_hand() {
 
 /// What the wheel tells in this frame.
 fn wheel_turned() -> f32 {
-    mouse_wheel().1 + f32::from(TURN.load(std::sync::atomic::Ordering::Relaxed)) * pace::NOTCH
+    mouse_wheel().1 + f32::from(TURN.load(std::sync::atomic::Ordering::Relaxed) + script::wheel()) * pace::NOTCH
 }
 
 fn mouse_position() -> (f32, f32) {
@@ -786,6 +816,9 @@ async fn main() {
         for (f, n) in world::scenarios(&install) {
             println!("{f:<16} {n}");
         }
+        for m in smr_game::maps::all() {
+            println!("{:<60}  {}", m.id, m.title);
+        }
         return;
     }
     if let Some(size) = asked_size().filter(|&s| s != screen::window_size()) {
@@ -794,8 +827,18 @@ async fn main() {
     }
     ui::init_kit(&install);
     pointer::load(&install);
+    // the archives are asked which maps they hold before their list is wanted
+    if !cli.iter().any(|a| a == "--scenario") {
+        std::thread::spawn(smr_game::maps::all);
+    }
     let mut first = true;
-    while play(&install, &cli, first).await || monkey::on() {
+    let mut load = None;
+    loop {
+        load = match play(&install, &cli, first, load).await {
+            After::Quit if !monkey::on() => break,
+            After::Quit | After::Menu => None,
+            After::Load(save) => Some(save),
+        };
         // the command line was for the first game
         cli.truncate(1);
         first = false;
@@ -803,24 +846,52 @@ async fn main() {
     }
 }
 
-/// The main menu and the game chosen there; true: back to the menu. A command line may ask for a
-/// game itself. `first`: the program has just been started.
-async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
+/// What comes after a game.
+enum After {
+    Quit,
+    Menu,
+    /// A saved game on another player's map, which needs other files.
+    Load(std::path::PathBuf),
+}
+
+/// From here on the game has the mods the player chose in the main menu.
+fn use_mods(install: &std::path::Path, tex: &mut ui::UiTex) {
+    if smr_game::files::leave_out(&options::Options::load().mods_off()) {
+        *tex = ui::UiTex::new(install);
+    }
+}
+
+/// A map that cannot be read: a window says why, and the main menu comes back.
+async fn cannot_open(e: anyhow::Error, scripted: bool, loading: &loading::Loading, tex: &mut ui::UiTex) -> After {
+    eprintln!("map: {e:#}");
+    if scripted {
+        return After::Quit;
+    }
+    loading.draw(tex, "Loading");
+    ask("File Error", &format!("Failed to open the map. {e:#}"), &["OK"], false).await;
+    After::Menu
+}
+
+/// The main menu and the game chosen there, or at once the saved one `load`. A command line may
+/// ask for a game itself. `first`: the program has just been started.
+async fn play(install: &std::path::Path, args: &[String], first: bool, load: Option<std::path::PathBuf>) -> After {
     // the new game screen unless the command line already says what to run
     let scripted = ["--scenario", "--screenshot", "--load", "--replay", "--demo", "--run", "--loading-shot"]
         .iter()
         .any(|f| args.iter().any(|a| a == f));
     quit::game(false);
     plan_hand(args);
+    script::PLAYING.store(false, std::sync::atomic::Ordering::Relaxed);
+    smr_game::files::leave_out(&options::Options::load().mods_off());
     // our own rules (F10) are not those of the next game
     smr_game::network::set_shaping(false);
     let mut uitex = ui::UiTex::new(install);
     // the main menu first (Tutorial, Single Player, Load Game, Options, Exit)
     let shot_menu = args.iter().any(|a| a == "--main-menu-shot");
     let menu_shot = args.iter().any(|a| a == "--menu-shot");
-    let mut menu_load: Option<std::path::PathBuf> = None;
+    let mut menu_load = load;
     // before it the films the game opens with; its music plays on while the map loads
-    let song = if scripted || shot_menu || menu_shot {
+    let song = if scripted || shot_menu || menu_shot || menu_load.is_some() {
         None
     } else {
         let opts = options::Options::load();
@@ -831,7 +902,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
     };
     let mut film = None;
     let setup = loop {
-        let choice = if menu_shot {
+        let choice = if menu_load.is_some() {
+            None
+        } else if menu_shot {
             Some(menu::Choice::SinglePlayer)
         } else if scripted && !shot_menu {
             None
@@ -840,16 +913,18 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         };
         break match choice {
             None => None,
-            Some(menu::Choice::Exit) => return false,
+            Some(menu::Choice::Exit) => return After::Quit,
             Some(menu::Choice::Tutorial) => Some(menu::Setup {
                 folder: "Tutorial".into(),
                 difficulty: 1,
                 routing: 1,
                 rivals: 0,
+                size: 0,
                 start: None,
                 end_year: None,
                 random: [false; 2],
                 unlimited: false,
+                rules: Default::default(),
             }),
             Some(menu::Choice::LoadGame) => {
                 let path = saves::choose(false, &mut uitex, film.as_mut()).await;
@@ -862,21 +937,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                     next_frame().await;
                     continue;
                 };
-                let folder = saved_folder(install, &path).map(|x| x.0);
                 menu_load = Some(path);
-                folder.map(|folder| menu::Setup {
-                    folder,
-                    difficulty: 1,
-                    routing: 1,
-                    rivals: 0,
-                    start: None,
-                    end_year: None,
-                    random: [false; 2],
-                    unlimited: false,
-                })
+                None
             }
             Some(menu::Choice::SinglePlayer) => {
                 film = None;
+                use_mods(install, &mut uitex);
                 match menu::new_game(install, &mut uitex).await {
                     Some(s) => Some(s),
                     None => continue,
@@ -885,30 +951,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         };
     };
     drop(film);
-    let folder = match &setup {
-        Some(s) => s.folder.clone(),
-        None => args.iter().position(|a| a == "--scenario").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "US_East".into()),
-    };
-    let seed = monkey::draw()
-        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize));
-    // `--loading-shot <png>`: save the loading screen (`--loading-screen N`: the N-th) and quit (check)
-    let loading_shot = args.iter().position(|a| a == "--loading-shot").and_then(|i| args.get(i + 1)).cloned();
-    let loading = loading::Loading::new(
-        install,
-        args.iter().position(|a| a == "--loading-screen").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(seed),
-        menu_load.is_some(),
-    );
-    for k in 0..3 {
-        loading.draw(&mut uitex, "Loading");
-        if k == 2
-            && let Some(p) = &loading_shot
-        {
-            screen_picture().export_png(p);
-            return false;
-        }
-        next_frame().await;
-    }
-    // `--land`, `--cities`: the Randomize boxes; `--map-seed N`: the same map again
+    use_mods(install, &mut uitex);
     // `--replay <bug report folder>`: its save, camera and switches, paused
     let replay = args.iter().position(|a| a == "--replay").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     let menu_loaded = menu_load.is_some();
@@ -919,23 +962,54 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         .map(std::path::PathBuf::from)
         .or_else(|| replay.as_ref().map(|r| r.join("save.json")))
         .or(menu_load);
+    let saved = load_arg.as_ref().and_then(|p| Game::saved_map(install, p).map_err(|e| eprintln!("load: {e:#}")).ok());
+    let folder = match (&setup, &saved) {
+        (_, Some(s)) => s.0.clone(),
+        (Some(s), _) => s.folder.clone(),
+        _ => args.iter().position(|a| a == "--scenario").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "US_East".into()),
+    };
+    // a player's map brings files of its own
+    let Some(place) = mapsui::place(install, &folder).await else { return if scripted { After::Quit } else { After::Menu } };
+    let install = place.as_path();
+    if smr_game::files::map(install).is_some() {
+        uitex = ui::UiTex::new(install);
+    }
+    ui::goods_of(install);
+    let seed = monkey::draw()
+        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize));
+    // `--loading-shot <png>`: save the loading screen (`--loading-screen N`: the N-th) and quit (check)
+    let loading_shot = args.iter().position(|a| a == "--loading-shot").and_then(|i| args.get(i + 1)).cloned();
+    let loading = loading::Loading::new(
+        install,
+        args.iter().position(|a| a == "--loading-screen").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(seed),
+        menu_loaded,
+    );
+    for k in 0..3 {
+        loading.draw(&mut uitex, "Loading");
+        if k == 2
+            && let Some(p) = &loading_shot
+        {
+            screen_picture().export_png(p);
+            return After::Quit;
+        }
+        next_frame().await;
+    }
+    // `--land`, `--cities`: the Randomize boxes; `--map-seed N`: the same map again;
+    // `--map-size 0|1|2`: original, large, huge
     let map_seed = args.iter().position(|a| a == "--map-seed").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
     let has = |f: &str| args.iter().any(|a| a == f);
     let random = setup.as_ref().map_or([has("--land"), has("--cities")], |s| s.random);
     let fresh = if setup.is_some() { seed as u32 } else { Layout::default().seed };
-    let mut layout = Layout { seed: map_seed.unwrap_or(fresh), land: random[0], cities: random[1], ..Layout::default() };
-    let mut folder = folder;
-    if let Some((f, l)) = load_arg.as_ref().and_then(|p| saved_folder(install, p)) {
-        (folder, layout) = (f, l);
+    let cli_size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let size = setup.as_ref().map_or(cli_size, |s| s.size);
+    let mut layout = Layout { seed: map_seed.unwrap_or(fresh), land: random[0], cities: random[1], size, ..Layout::default() };
+    if let Some((_, l)) = saved {
+        layout = l;
     }
     loading.step(&mut uitex, 0).await;
     let w = match World::load_layout(install, &folder, layout) {
         Ok(w) => w,
-        Err(e) => loop {
-            clear_background(BLACK);
-            ui::text(format!("Cannot load game data from {}: {e:#}", install.display()), 20.0, 40.0, 22.0, RED);
-            next_frame().await;
-        },
+        Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
     };
     loading.step(&mut uitex, 1).await;
     // a saved game goes on the map as it was before any track
@@ -943,7 +1017,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
     set_currency(&w.currency);
     smr_game::lang::cities(w.cities.iter().map(|c| &c.name));
     let mut game = Game::new(w);
-    // `--ai N`: computer rivals in a new game (0..=3, default 3)
+    // `--rules FILE`: rules of its own, as the window with them keeps them
+    let file = args.iter().position(|a| a == "--rules").and_then(|i| args.get(i + 1));
+    let rules = file.and_then(|f| smr_game::rules::Rules::read(f.as_ref()).map_err(|e| eprintln!("rules: {e:#}")).ok());
+    game.set_rules(setup.as_ref().map(|s| s.rules.clone()).or(rules).unwrap_or_default());
+    // `--ai N`: computer rivals in a new game (0..=10, default 3)
     // `--difficulty N`: 0 Train Table, 1 Investor (default), 2 Financier, 3 Mogul, 4 Tycoon, 5 Insane
     let level = args.iter().position(|a| a == "--difficulty").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(1);
     let level = setup.as_ref().map_or(level, |s| s.difficulty);
@@ -1004,8 +1082,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             Err(e) => {
                 eprintln!("load failed: {e:#}");
                 if menu_loaded {
-                    ask("File Error", &file_error(&p, "File version may be incorrect."), &["OK"], false).await;
-                    return true;
+                    ask("File Error", &file_error(&p, &format!("{e:#}.")), &["OK"], false).await;
+                    return After::Menu;
                 }
             }
         }
@@ -1019,10 +1097,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
     let t0 = std::time::Instant::now();
     let mut terrain = match Terrain3d::new(&game.world, install, opts.shaders) {
         Ok(t) => t,
-        Err(e) => {
-            eprintln!("terrain: {e:#}");
-            return false;
-        }
+        Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
     };
     game.terrain_dirty = None;
     eprintln!("terrain mesh: {:?}", t0.elapsed());
@@ -1043,7 +1118,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
     let mut plan_ground: (u64, Option<smr_game::earthworks::Rect>, f64) = (plan_key(&[]), None, 0.0);
-    let mut clouds = smr_game::clouds::Clouds::new(install).expect("clouds");
+    let mut clouds = match smr_game::clouds::Clouds::new(install, &game.world) {
+        Ok(c) => c,
+        Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
+    };
     let clear_sky = Texture2D::from_rgba8(1, 1, &[0; 4]);
     let mut shadows = smr_game::passes::Shadows::new(install, &clouds, shades).expect("shadows");
     let [mut mirror, mut bed] = [(); 2].map(|_| smr_game::mirror::Sight::default());
@@ -1241,8 +1319,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         if let Some(p) = look {
             cam.target = vec3(p[0], p[1], LOOK_Z);
             cam.dist = num("--dist").unwrap_or(cam.dist);
-            cam.pitch = camera_pitch(cam.dist);
+            cam.pitch = num("--pitch").map_or(camera_pitch(cam.dist), f32::to_radians);
+            cam.yaw = num("--yaw").map_or(cam.yaw, f32::to_radians);
             cam.settle();
+            cam.free |= args.iter().any(|a| a == "--pitch" || a == "--yaw");
         }
     }
 
@@ -1508,7 +1588,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
     // the trains as they stood in the list a frame ago, and how many stations and pieces of track there were
     let mut train_ids: Vec<usize> = game.trains.iter().map(|t| t.id).collect();
     let mut built = (game.net.stations.len(), game.net.pieces.len());
-    let mut save_next = None;
+    let (mut save_next, mut ask_engine) = (None, false);
     let mut load_next: Option<std::path::PathBuf> = None;
     // what the first frame would wait for
     if let Some(m) = models.as_mut() {
@@ -1522,6 +1602,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
     let faces = game.world.portraits.iter().filter(|x| game.players.iter().any(|p| p.name == x.0)).map(|x| x.2.clone());
     uitex.expect(["win_clock.tga", "Newspaper_blank.dds"].map(String::from).into_iter().chain(faces).collect());
     plan_hand(args);
+    script::PLAYING.store(true, std::sync::atomic::Ordering::Relaxed);
     drop(song);
     quit::game(true);
     loop {
@@ -1619,10 +1700,16 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             }
         }
         // (the painting window has it wherever the mouse is)
+        let out = farthest(opts.zoom_out, game.world.map_half());
         if on_map && !painting && focus::wheel_free() {
-            let (cam, [near, far]) = if riding { (&mut ride, RIDE_DIST) } else { (&mut cam, DIST) };
-            cam.goal.1 = (cam.goal.1 - BY_WHEEL * pace::wheel()).clamp(near, far);
+            let (cam, near) = if riding { (&mut ride, RIDE_DIST[0]) } else { (&mut cam, DIST[0]) };
+            cam.goal.1 = (cam.goal.1 - BY_WHEEL * (1.0 + 5.0 * beyond(cam.goal.1)) * pace::wheel()).max(near);
         }
+        // (the option may have been changed, or a saved game be from farther out)
+        if !cam.free {
+            cam.goal.1 = cam.goal.1.min(out);
+        }
+        ride.goal.1 = ride.goal.1.min(RIDE_DIST[1] * out / DIST[1]);
         // dragging with the wheel held turns the view half a degree a pixel (the right button too: ours)
         let on_alert = alert_rows.iter().any(|r| r.0.contains(mouse));
         if map_seen
@@ -1644,7 +1731,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         if on_map && !riding {
             let [near, far] = keys::ZOOM.map(is_key_down);
             let away = far as i32 - near as i32;
-            cam.goal.1 = (cam.goal.1 + away as f32 * 3_000.0 * dt).clamp(DIST[0], DIST[1]);
+            cam.goal.1 = (cam.goal.1 + away as f32 * 3_000.0 * (1.0 + 5.0 * beyond(cam.goal.1)) * dt).clamp(DIST[0], out);
         }
         // the view turns with Ctrl + arrows; on a Mac those switch desktops, so Option there
         let turning = if keys::MAC { is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt) || ctrl } else { ctrl };
@@ -1654,7 +1741,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         }
         // scrolling is up to five times faster from far out, and ten times with Shift or Ctrl
         // held
-        let far = 1.0 + 4.0 * ((cam.dist - DIST[0]) / (DIST[1] - DIST[0])).clamp(0.0, 1.0);
+        let far = (1.0 + 4.0 * ((cam.dist - DIST[0]) / (DIST[1] - DIST[0])).clamp(0.0, 1.0)) * (1.0 + beyond(cam.dist));
         let fast = far * if shift || ctrl { 10.0 } else { 1.0 } * dt;
         let pan = options::Options::key_speed(opts.key_scroll) * fast;
         let edge = options::Options::mouse_speed(opts.mouse_scroll) * fast;
@@ -1675,7 +1762,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             push += (r * right - f * down) * edge;
         }
         if push != Vec2::ZERO {
-            let p = (cam.goal.0 + push).clamp(Vec2::splat(-smr_game::world::MAP_HALF), Vec2::splat(smr_game::world::MAP_HALF));
+            let p = (cam.goal.0 + push).clamp(Vec2::splat(-game.world.map_half()), Vec2::splat(game.world.map_half()));
             cam.goal.0 = p;
             if cam.free {
                 cam.target = p.extend(cam.target.z);
@@ -1718,6 +1805,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         let (mut save_to, load_from) = (save_next.take(), load_next.take());
         let mut ask_load = with_ctrl(KeyCode::L);
         let mut ask_save = with_ctrl(KeyCode::S);
+        // the rules of the game (ours)
+        let mut ask_rules = on_map && ctrl && is_own_key_pressed(KeyCode::R);
         //
         if is_key_released(KeyCode::PrintScreen) {
             snapshot = true;
@@ -1728,12 +1817,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         let mut options_closed = false;
         // Retire, Quit to Main Menu or Quit to Desktop, asked about at the frame's end
         let mut leave: Option<usize> = None;
-        // `--window save|load|quit|rename`: that window at once (check, with `--window-shot`)
+        // `--window save|load|quit|rename|rules`: that window at once (check, with `--window-shot`)
         if frame == 5
             && let Some(w) = args.iter().position(|a| a == "--window").and_then(|i| args.get(i + 1))
         {
             (ask_save, ask_load) = (w == "save", w == "load");
-            leave = (w == "quit").then_some(5);
+            leave = (w == "quit").then_some(6);
+            ask_rules = w == "rules";
             naming = game.trains.first().filter(|_| w == "rename").map(|t| naming::Naming::new(t.id, game.train_name(0)));
         }
         // `--options-tab N`, `--options-list N`: the section shown in a picture, a list of it let down
@@ -1763,9 +1853,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             match (0..GAME_MENU.len()).find(|&i| game_menu_rect(i).contains(mouse)) {
                 Some(0) => game_menu = false,
                 Some(1) => (options_open, game_menu) = (Some(opts.open()), false),
-                Some(2) => (ask_save, game_menu) = (true, false),
-                Some(3) => (ask_load, game_menu) = (true, false),
-                Some(4) if game.level().train_table => {}
+                Some(2) => (ask_rules, game_menu) = (true, false),
+                Some(3) => (ask_save, game_menu) = (true, false),
+                Some(4) => (ask_load, game_menu) = (true, false),
+                Some(5) if game.level().train_table => {}
                 Some(k) => leave = Some(k),
                 None => {}
             }
@@ -1795,12 +1886,22 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         // asks first, and only when there is a quick save
         let ask_quick =
             (on_map || game.goals.over && !menu) && (is_key_pressed(KeyCode::F12) || cmd_shift(KeyCode::L)) && quick_save_path().exists();
+        let mut load = None;
         if let Some(path) = load_from {
             // a save of another map brings its own land
             // (and the same map the land as it was before any track)
+            let (folder, layout) = Game::saved_map(install, &path).unwrap_or((game.world.files.folder.clone(), game.world.layout));
+            match mapsui::place(install, &folder).await {
+                // (a mod switched on or off since then changes the files as well)
+                Some(p) if p == install && !smr_game::files::leave_out(&opts.mods_off()) => load = Some((path, folder, layout)),
+                Some(_) => return After::Load(path),
+                // a window told why; the game goes on
+                None => {}
+            }
+        }
+        if let Some((path, folder, layout)) = load {
             let loading = loading::Loading::new(install, frame as usize, true);
             loading.step(&mut uitex, 0).await;
-            let (folder, layout) = saved_folder(install, &path).unwrap_or((game.world.files.folder.clone(), game.world.layout));
             let world = World::load_layout(install, &folder, layout);
             loading.step(&mut uitex, 1).await;
             let read = world.and_then(|w| Game::load_game(w, &path));
@@ -1876,11 +1977,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         let mut button = action.is_some();
         if covered
             || action.is_some()
-            || (is_mouse_button_pressed(MouseButton::Left) && hud.covers(mouse) && ui::minimap_pick(mouse).is_none())
+            || (is_mouse_button_pressed(MouseButton::Left) && hud.covers(mouse) && ui::minimap_pick(mouse, game.world.map_half()).is_none())
         {
             ui_click = true;
         }
-        let on_list = !covered && !on_log && list.rect(&game).contains(mouse) && ui::minimap_pick(mouse).is_none() && !hud.covers(mouse);
+        let on_list = !covered
+            && !on_log
+            && list.rect(&game).contains(mouse)
+            && ui::minimap_pick(mouse, game.world.map_half()).is_none()
+            && !hud.covers(mouse);
         if on_list && is_mouse_button_pressed(MouseButton::Left) {
             ui_click = true;
             let taken = if on_map { list.click(&game, mouse, sel_train) } else { None };
@@ -1895,7 +2000,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 lock_train &= again;
             }
         }
-        // F11: debug overlay; F10: our track shaping and rival rules on/off (off by default = original);
+        // F11: debug overlay; F10: our track shaping on/off (off by default = original);
         // not over the options, where a key may be pressed to be a command's
         let ours = options_open.is_none();
         if ours && (is_own_key_pressed(KeyCode::F11) || (cmd && !shift && is_own_key_pressed(KeyCode::D))) {
@@ -1916,10 +2021,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         }
         if ours && (is_own_key_pressed(KeyCode::F10) || cmd_shift(KeyCode::K)) {
             smr_game::network::set_shaping(!smr_game::network::shaping());
-            message = format!(
-                "Track and rivals: {}",
-                if smr_game::network::shaping() { "ours (track follows the land, rivals spread out)" } else { "as in the original" }
-            );
+            message = format!("Track follows the land: {}", if smr_game::network::shaping() { "on" } else { "off" });
         }
         // F8: sound and music on/off
         if ours && (is_own_key_pressed(KeyCode::F8) || cmd_shift(KeyCode::A)) {
@@ -2088,7 +2190,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         // at once, and so does dragging on; not from a track half planned, and with the track tool
         // only the press
         let press = is_mouse_button_pressed(MouseButton::Left);
-        let there = ui::minimap_pick(mouse).filter(|_| on_map && !on_log);
+        let there = ui::minimap_pick(mouse, game.world.map_half()).filter(|_| on_map && !on_log);
         on_minimap = if press { there.is_some() } else { on_minimap && is_mouse_button_down(MouseButton::Left) };
         if let Some(p) = there.filter(|_| on_minimap) {
             let still = match tool {
@@ -2222,20 +2324,34 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             // the routing screen covers the map
             ui_click = true;
             let (mut close, mut done) = (false, true);
-            let sale = game.engines_for_sale();
+            d.weigh(&game);
+            let sale = d.hall(&game);
             let picking = d.picking.is_some();
             let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
             if let Some(e) = d.picking {
                 let k = sale.iter().position(|&x| x == e).unwrap_or(0);
-                let to = match hit {
-                    Some(RouteHit::Previous) => k.checked_sub(1),
-                    Some(RouteHit::Next) => Some(k + 1),
-                    _ if is_key_pressed(KeyCode::Left) => k.checked_sub(1),
-                    _ if is_key_pressed(KeyCode::Right) => Some(k + 1),
-                    _ => None,
+                let (left, right) = (KeyCode::Left, KeyCode::Right);
+                let over = if is_mouse_button_down(MouseButton::Left) { route_hit(&game, d, mouse) } else { None };
+                let way = match over {
+                    Some(RouteHit::Previous) => -1,
+                    Some(RouteHit::Next) => 1,
+                    _ => i32::from(is_key_down(right)) - i32::from(is_key_down(left)),
                 };
+                let pressed = matches!(hit, Some(RouteHit::Previous | RouteHit::Next)) || is_key_pressed(left) || is_key_pressed(right);
+                // ours, as mods bring many: held down it goes on by itself, and the wheel turns the hall
+                let now = get_time();
+                let steps = if pressed || (way != 0 && now >= d.again) {
+                    d.again = now + if pressed { 0.5 } else { 0.12 };
+                    way
+                } else {
+                    -pace::wheel_steps(1)
+                };
+                if way == 0 {
+                    d.again = f64::INFINITY;
+                }
+                let to = if steps == 0 { None } else { k.checked_add_signed(steps as isize) };
                 let next = to.and_then(|k| sale.get(k));
-                let keyed = is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::Right);
+                let keyed = is_key_pressed(left) || is_key_pressed(right);
                 if let Some(&next) = next {
                     d.picking = Some(next);
                 }
@@ -2261,6 +2377,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                         }
                         close = true;
                     }
+                } else if hit == Some(RouteHit::Find) {
+                    ask_engine = true;
                 }
             } else if let Some(RouteHit::Station(s)) = hit
                 && s < game.net.stations.len()
@@ -2456,13 +2574,18 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             station_heading = wrap(station_heading + if back { PI / 12.0 } else { -PI / 12.0 });
         }
 
-        if let Some(m) = models.as_mut()
-            && buy.as_ref().is_none_or(|d| d.picking.is_none())
-        {
-            m.turned = None;
+        if let Some(m) = models.as_mut() {
+            if buy.as_ref().is_none_or(|d| d.picking.is_none()) {
+                m.turned = None;
+            }
+            m.tidy();
         }
 
+        if let Some(line) = script::ASKED.lock().unwrap().take() {
+            self::answer(&line, &mut game, &mut cam);
+        }
         let view = if riding { ride } else { cam };
+        smr_game::far::look(view.dist);
         let camera = view.camera();
         let matrix = camera.matrix();
         monkey::see(&game, &matrix);
@@ -2666,7 +2789,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             if cont.contains(m) && !game.players[0].out {
                 game.continue_playing();
             } else if quit.contains(m) {
-                return true;
+                return After::Menu;
             }
         }
         // Q: the log of alerts
@@ -2935,7 +3058,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                     .map_or_else(|| game.world.height_at(at), |s| game.station_height(s, matches!(ok, Ok(Serves::Industry(_)))));
                 ghost_station = Some((vec3(at[0], at[1], z), heading, ok.as_ref().ok().copied()));
                 depot = Some(match &ok {
-                    Ok(s) => match game.world.new_station(*s, 0).build_cost {
+                    Ok(s) => match game.station_cost(0, game.world.new_station(*s, 0).build_cost) {
                         cost if cost > game.players[0].cash => Err(format!("You don't have {} to build this depot", money(cost))),
                         cost => Ok((if matches!(s, Serves::City(_)) { "Depot" } else { "Annex" }, cost)),
                     },
@@ -3174,6 +3297,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         perf::mark("game");
         // ---------- 3D ----------
         terrain.free_replaced();
+        if opts.zoom_out > 1
+            && let Err(e) = terrain.from_far(&game.world)
+        {
+            eprintln!("the ground from far out: {e:#}");
+        }
         // houses are only built while the clock runs
         if !held {
             game.tend_towns();
@@ -3226,7 +3354,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         }
         let mut meshes = Vec::new();
         // station buildings and signals
-        let mut small: Vec<(String, Vec3, f32)> = Vec::new();
+        let mut small: Vec<(String, Mat4)> = Vec::new();
         let mut stand: Vec<(usize, Mat4)> = Vec::new();
         // the track a buffer stop belongs to shares its colour
         let mut stops: Vec<(usize, Vec3, f32)> = Vec::new();
@@ -3243,7 +3371,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             let side = vec3(-h.sin(), h.cos(), 0.0);
             if let Some(m) = models.as_mut() {
                 let at = *m.depot_at.entry(si).or_insert_with(|| v3(game.net.station_building(si))) + side * DEPOT_OFFSET;
-                stand.push((si, Mat4::from_translation(at) * Mat4::from_rotation_z(h - PI / 2.0)));
+                stand.push((si, station_place(at, h, &game.net.stations[si].def)));
                 continue;
             }
             meshes.push(oriented_box(mid + side * 48.0, h, STATION_HALF * 1.7, 34.0, 8.0, Color::from_rgba(150, 140, 125, 255)));
@@ -3265,14 +3393,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                     Serves::City(c) => game.world.cities[c].name.clone(),
                     Serves::Industry(i) => format!("{} Annex", game.world.industry_types[game.world.industries[i].ty].name),
                 };
-                let nif = m.station_nif(&smr_game::network::Station {
-                    def: game.world.new_station(serves, 0),
-                    ..smr_game::network::Station::new(&name, 0, serves)
-                });
+                let def = game.world.new_station(serves, 0);
+                let at = station_place(at, h, &def);
+                let nif = m.station_nif(&smr_game::network::Station { def, ..smr_game::network::Station::new(&name, 0, serves) });
                 if faint {
-                    m.no_station = Some((format!("{nif}|1"), at, h));
+                    m.no_station = Some((format!("{nif}|1"), at));
                 } else {
-                    small.push((format!("{nif}|1"), at, h));
+                    small.push((format!("{nif}|1"), at));
                 }
             }
             // buffer stops where track ends (the block model runs along its +X)
@@ -3287,9 +3414,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 for n in (0..game.net.nodes.len()).filter(|&n| game.net.nodes[n].signal) {
                     let Some((h, lights)) = game.signal_lights(n, &busy) else { continue };
                     let nif = if lights.len() > 2 { fork } else { plain };
-                    small.push((format!("{nif}#{lights}"), v3(game.net.nodes[n].pos), h));
+                    small.push((format!("{nif}#{lights}"), standing(v3(game.net.nodes[n].pos), h)));
                 }
-                small.extend(ghost_signal.map(|(p, h)| (format!("{plain}#gg"), v3(p), h)));
+                small.extend(ghost_signal.map(|(p, h)| (format!("{plain}#gg"), standing(v3(p), h))));
             }
             // a plan's own stand where it goes on from track or ends on it
             if let (Some(a), Some(b)) = (plan.first(), plan.last()) {
@@ -3368,7 +3495,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                     state,
                     now,
                     map_picture(true, &game, &mut terrain, models.as_mut(), fields.as_ref(), &shadows, |draw| {
-                        smr_game::passes::Mosaic::new(512, draw)
+                        smr_game::passes::Mosaic::new(512, game.world.map_half(), draw)
                     }),
                 ));
             }
@@ -3377,7 +3504,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             route_map = None;
         } else if route_map.is_none() {
             route_map = Some(map_picture(false, &game, &mut terrain, models.as_mut(), fields.as_ref(), &shadows, |draw| {
-                smr_game::passes::ground_picture(2048, routeui::SHOWN, draw)
+                smr_game::passes::ground_picture(2048, routeui::shown(&game), draw)
             }));
         }
         // so the edge of the map shows, and through the edges of the gravel
@@ -3442,9 +3569,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             } else if let Some((kind, at, ahead)) = mark {
                 decal::cursor(&game.world, &mut uitex, kind, at, ahead);
             }
-            if let Some((nif, at, h)) = m.no_station.take() {
+            if let Some((nif, at)) = m.no_station.take() {
                 if let Some(model) = m.cache.get(&m.assets, &nif) {
-                    m.cache.draw_faint([Drawn { at: standing(at, h), solid: 0.35, ..(&*model).into() }]);
+                    m.cache.draw_faint([Drawn { at, solid: 0.35, ..(&*model).into() }]);
                 }
             }
             if matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..)) {
@@ -3750,7 +3877,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         }
         TYPING.store(false, std::sync::atomic::Ordering::Relaxed);
         // windows over the stopped game, with this frame behind them
-        let others = !pages.is_empty() || !announced.is_empty() || ask_quick || ask_save || ask_load || leave.is_some();
+        let others =
+            !pages.is_empty() || !announced.is_empty() || ask_quick || ask_engine || ask_rules || ask_save || ask_load || leave.is_some();
         // the window is being closed (over another window `quit.rs` asks)
         let closing = !others && !monkey::on() && quit::take();
         if others || closing {
@@ -3805,6 +3933,33 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 load_next = Some(quick_save_path());
             }
         }
+        if std::mem::take(&mut ask_engine)
+            && let Some(d) = &mut buy
+        {
+            d.weigh(&game);
+            let sale = game.engines_for_sale();
+            let sources = smr_game::world::brought_engines(&install);
+            let fits = d.fits.as_ref().filter(|f| !f.is_empty()).map(|f| f.iter().map(|x| x.1).collect());
+            let list =
+                enginesui::List::new(&game.world.engines, &sale, |e| (game.train_price(e), game.upkeep_of(0, e)), &sources, opts.metric);
+            let mut list = list.planned(fits, |e| routeui::can_pull(&game, d, e), Some(game.players[0].cash), d.train.map(|_| d.engine));
+            list.chosen = d.picking;
+            let about = d.about(&game);
+            if let Some((e, all)) = enginesui::choose(&mut uitex, &mut list, &mut opts.engines, &about).await {
+                (d.picking, d.found) = (Some(e), if all.len() == sale.len() { Vec::new() } else { all });
+            }
+            opts.save();
+        }
+        if ask_rules {
+            let start = game.rules.clone();
+            let all = smr_game::world::engines(install).unwrap_or_default();
+            if let Some(rules) = rulesui::choose(&mut uitex, install, &all, opts.metric, &start, Some(&mut game)).await
+                && rules != start
+            {
+                game.set_rules(rules);
+                message = format!("Rules: {}", rulesui::name_of(&game.rules));
+            }
+        }
         if ask_save {
             save_next = saves::choose(true, &mut uitex, None).await;
         }
@@ -3815,26 +3970,26 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             load_next = Some(path);
         }
         match leave {
-            Some(4) => {
+            Some(5) => {
                 if ask_yes("Are you sure?", "Are you sure you want to retire?").await {
                     game.retire();
                     game_menu = false;
                 }
             }
-            Some(5) => {
+            Some(6) => {
                 if ask_yes("Are you sure?", &format!("Are you sure you want to return to the main menu?\n{LOSE}")).await {
-                    return true;
+                    return After::Menu;
                 }
             }
             Some(_) => {
                 if quit::ask().await {
-                    return false;
+                    return After::Quit;
                 }
             }
             None => {}
         }
         if closing && quit::ask().await {
-            return false;
+            return After::Quit;
         }
         popmenu::show(&mut uitex);
         tips::show(mouse, &mut uitex);
@@ -3882,7 +4037,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             if let Some(t) = perf::table() {
                 println!("{t}");
             }
-            return false;
+            return After::Quit;
         }
         perf::mark("overlay");
         next_frame().await;
@@ -3902,6 +4057,8 @@ struct EngineModel {
     turn: f32,
     /// Where its engineer stands, if it has one.
     cab: Option<usize>,
+    /// The last frame that asked for it.
+    used: u64,
 }
 
 /// The wheels' and the engine's animations of a running train (`gait::EVENTS`).
@@ -3965,6 +4122,11 @@ fn standing(pos: Vec3, heading: f32) -> Mat4 {
     Mat4::from_translation(pos) * Mat4::from_rotation_z(heading - PI / 2.0)
 }
 
+/// The building of a station of that kind.
+fn station_place(pos: Vec3, heading: f32, kind: &smr_game::depots::Depot) -> Mat4 {
+    standing(pos, heading) * Mat4::from_scale(Vec3::splat(kind.scale.abs()))
+}
+
 /// An engine, its engineer, a tender or wagon as it is drawn this frame.
 struct Vehicle {
     model: Rc<GpuModel>,
@@ -3989,7 +4151,9 @@ struct Models {
     cache: ModelCache,
     /// Engine models by engine name, loaded on first use (None = failed).
     engines: std::collections::HashMap<String, Option<EngineModel>>,
-    /// Tenders and wagons by .kfm and logo.
+    /// Counts frames.
+    frame: u64,
+    /// Tenders and wagons by .kfm, the file of their couplings and logo.
     vehicles: std::collections::HashMap<String, Option<Rc<Rolling>>>,
     /// What each train pulls, by its id, as long as it stays the same.
     pulled: std::collections::HashMap<usize, Pulled>,
@@ -4002,9 +4166,9 @@ struct Models {
     /// Where the picker's camera looks in the roundhouse, in degrees.
     turned: Option<f32>,
     /// RRT_TrainCars.xml: tender name, .kfm and `RunLength`.
-    tenders: Vec<(String, String, f32)>,
+    tenders: Vec<smr_game::world::Tender>,
     /// Car `szModel` (.kfm, without its variant) and `RunLength` per good index of `World::goods`.
-    cars: Vec<(String, f32)>,
+    cars: Vec<smr_game::world::CarType>,
     depot: String,
     /// RRT_Depots.xml: depot or annex name -> .kfm, and resolved NIFs.
     depots: smr_game::depots::Depots,
@@ -4044,7 +4208,7 @@ struct Models {
     /// Buffer stops: their piece of track (none of a plan's), place and heading.
     stops: Vec<(usize, Vec3, f32)>,
     /// The depot shown where none can stand.
-    no_station: Option<(String, Vec3, f32)>,
+    no_station: Option<(String, Mat4)>,
     /// Stockpiles, herds and derricks around the rural ones.
     yards: smr_game::yards::Yards,
     /// Station buildings.
@@ -4070,18 +4234,23 @@ impl Models {
     fn new(install: &std::path::Path, world: &World) -> Option<Self> {
         let assets = Assets::open(install).map_err(|e| eprintln!("assets: {e:#}")).ok()?;
         let cache = ModelCache::new(install, &world.cube_light).map_err(|e| eprintln!("model shader: {e:#}")).ok()?;
-        let car = |g: usize| {
-            world
-                .car_types
-                .iter()
-                .find(|c| c.good == g)
-                .map_or_else(|| ("Passenger_Car.kfm".into(), 30.0), |c| (c.kfm.clone(), c.run_length))
+        let plain = |good| smr_game::world::CarType {
+            name: String::new(),
+            good,
+            kfm: "Passenger_Car.kfm".into(),
+            dummies: "Passenger_Car_dummies.nif".into(),
+            run_length: 30.0,
         };
+        let car = |g: usize| world.car_types.iter().find(|c| c.good == g).cloned().unwrap_or_else(|| plain(g));
         let cars = (0..world.goods.len()).map(car).collect();
         let engineers = smr_game::world::engineer_models(install);
         let engineers = engineers.iter().filter_map(|k| Body::load(&assets, k, &wagons::ENGINEER).map(Rc::new)).collect();
         let gantries = assets.kfm_nif("Gantry1T2L.kfm").zip(assets.kfm_nif("Gantry1T3L.kfm"));
-        let fx = std::fs::read(smr_game::files::file(install, "Assets/XML/RRT_Effects.xml")).unwrap_or_default();
+        let fx: Vec<u8> = smr_game::lists::layers(install, "Assets/XML/RRT_Effects.xml")
+            .into_iter()
+            .filter_map(|p| std::fs::read(p).ok())
+            .flatten()
+            .collect();
         let mut fx = Effects::load(&assets, &String::from_utf8_lossy(&fx));
         world.decor.kinds.iter().for_each(|k| fx.know(&assets, &k.model));
         let painter = Painter::new(&assets, &fx).map_err(|e| eprintln!("effects shader: {e:#}")).ok();
@@ -4107,6 +4276,7 @@ impl Models {
             works: Default::default(),
             scenery: Default::default(),
             engines: Default::default(),
+            frame: 0,
             vehicles: Default::default(),
             pulled: Default::default(),
             fresh: usize::MAX,
@@ -4134,13 +4304,13 @@ impl Models {
     }
 
     /// A tender or wagon (its bounding box where its hookups are missing), with its `RunLength`.
-    fn vehicle(&mut self, kfm: &str, turn: f32, logo: u8) -> Option<Rc<Rolling>> {
-        let key = vehicle_key(kfm, logo);
+    fn vehicle(&mut self, kfm: &str, dummies: &str, turn: f32, logo: u8) -> Option<Rc<Rolling>> {
+        let key = vehicle_key(kfm, dummies, logo);
         if !self.vehicles.contains_key(&key) {
             let v = self.cache.body(kfm, || Body::load(&self.assets, kfm, &wagons::EVENTS)).map(|body| {
                 let gpu = self.cache.posed(&self.assets, &body.nif, &body.model, Some(logo));
                 let (min, max) = (gpu.min.y, gpu.max.y);
-                let couplings = smr_game::model::Couplings::load(&self.assets, kfm).unwrap_or(smr_game::model::Couplings {
+                let couplings = smr_game::model::Couplings::load(&self.assets, dummies, kfm).unwrap_or(smr_game::model::Couplings {
                     front: max,
                     back: min,
                     pivots: [max * 0.6, min * 0.6],
@@ -4166,9 +4336,11 @@ impl Models {
 
     /// The tender of a train, and each of its cars; None as long as not all its models are here.
     fn whole(&mut self, t: &Train) -> Option<Towed> {
-        if !self.engines.contains_key(&engine_key(&t.engine.name, t.look())) {
-            self.reads(t).then(|| self.engine(&t.engine, t.look()).is_some())?;
+        if !self.engines.contains_key(&engine_key(&t.engine.name, t.look())) && !self.reads(t) {
+            return None;
         }
+        // (read now, or marked as in use: `tidy`)
+        let _ = self.engine(&t.engine, t.look());
         let logo = t.look().logo;
         let style = |c: &smr_game::economy::Car| c.body.as_ref().map_or(&t.engine.car, |b| &b.style).clone();
         let same = |p: &&Pulled| {
@@ -4180,19 +4352,24 @@ impl Models {
         if let Some(p) = self.pulled.get(&t.id).filter(same) {
             return Some((p.tender.1.clone(), p.cars.iter().map(|c| c.2.clone()).collect()));
         }
-        let tender =
-            t.engine.tender.as_ref().and_then(|n| self.tenders.iter().find(|c| c.0 == *n)).map(|(_, kfm, turn)| (kfm.clone(), *turn));
+        let tender = t
+            .engine
+            .tender
+            .as_ref()
+            .and_then(|n| self.tenders.iter().find(|c| c.name == *n))
+            .map(|c| (c.kfm.clone(), c.dummies.clone(), c.run_length));
         let car = |c: &smr_game::economy::Car| {
-            let (kfm, turn) = self.cars.get(c.good).or(self.cars.first())?;
-            Some((smr_game::world::car_variant(&self.assets, kfm, &style(c)), *turn))
+            let kind = self.cars.get(c.good).or(self.cars.first())?;
+            let (kfm, dummies) = smr_game::world::car_variant(&self.assets, &kind.kfm, &kind.dummies, &style(c));
+            Some((kfm, dummies, kind.run_length))
         };
         let cars: Vec<_> = t.cars.iter().map(car).collect();
-        for (kfm, turn) in tender.iter().chain(cars.iter().flatten()) {
-            if !self.vehicles.contains_key(&vehicle_key(kfm, logo)) {
-                self.reads(t).then(|| self.vehicle(kfm, *turn, logo))?;
+        for (kfm, dummies, turn) in tender.iter().chain(cars.iter().flatten()) {
+            if !self.vehicles.contains_key(&vehicle_key(kfm, dummies, logo)) {
+                self.reads(t).then(|| self.vehicle(kfm, dummies, *turn, logo))?;
             }
         }
-        let mut get = |v: Option<(String, f32)>| v.and_then(|(kfm, turn)| self.vehicle(&kfm, turn, logo));
+        let mut get = |v: Option<(String, String, f32)>| v.and_then(|(kfm, dummies, turn)| self.vehicle(&kfm, &dummies, turn, logo));
         let tender = get(tender);
         let cars: Vec<_> = cars.into_iter().map(get).collect();
         let known = t.cars.iter().zip(&cars).map(|(c, r)| (c.good, style(c), r.clone())).collect();
@@ -4234,16 +4411,35 @@ impl Models {
             let loaded = self.assets.contains(&e.kfm).then(|| {
                 let anim = self.cache.engine(&self.assets, &e.kfm, (look.skin, look.logo));
                 let cab = anim.as_ref().filter(|_| e.engineer).and_then(|a| a.body.model.node("dummy_engineer"));
-                let couplings = smr_game::model::Couplings::load(&self.assets, &e.kfm).unwrap_or_else(|| {
+                let couplings = smr_game::model::Couplings::load(&self.assets, &e.dummies, &e.kfm).unwrap_or_else(|| {
                     let (min, max) = anim.as_ref().map_or((-25.0, 25.0), |a| (a.gpu.min.y, a.gpu.max.y));
                     smr_game::model::Couplings { front: max, back: min, pivots: [max * 0.5, min * 0.5] }
                 });
                 let skins = anim.as_ref().map_or(1, |a| smr_game::render_model::ModelCache::skins(&self.assets, &a.body.model));
-                EngineModel { couplings, anim, turn: e.run_length.max(1.0) * ENGINE_SCALE, cab, skins }
+                EngineModel { couplings, anim, turn: e.run_length.max(1.0) * ENGINE_SCALE, cab, skins, used: 0 }
             });
             self.engines.insert(key.clone(), loaded);
         }
-        self.engines.get(&key).and_then(Option::as_ref)
+        let model = self.engines.get_mut(&key)?.as_mut()?;
+        model.used = self.frame;
+        Some(model)
+    }
+
+    /// Once a frame. Mods bring hundreds of engines: when many are loaded, those that nobody asks
+    /// for any more go.
+    fn tidy(&mut self) {
+        self.frame += 1;
+        if self.engines.len() < 30 {
+            return;
+        }
+        let old: Vec<String> =
+            self.engines.iter().filter(|(_, e)| e.as_ref().is_some_and(|e| e.used + 60 < self.frame)).map(|e| e.0.clone()).collect();
+        for key in old {
+            if let Some(Some(EngineModel { anim: Some(smr_game::render_model::Animated { body, gpu }), .. })) = self.engines.remove(&key) {
+                drop(gpu);
+                self.cache.forget(&body);
+            }
+        }
     }
 
     /// Forget everything built from the previous game state (track, buildings, industries).
@@ -4553,19 +4749,25 @@ impl Models {
     fn roundhouse(&mut self, sale: &[&smr_game::world::Engine], k: usize, dt: f32) -> Option<Texture2D> {
         let aim = k as f32 * 18.0 - 162.0;
         let step = (2.0 * dt).min(0.1);
-        let turned = self.turned.map_or(aim, |t| t * (1.0 - step) + aim * step);
+        // (to one found far off it does not go all the way)
+        let turned = self.turned.filter(|t| (t - aim).abs() < 108.0).map_or(aim, |t| t * (1.0 - step) + aim * step);
         self.turned = Some(turned);
         // angles run clockwise from +y
         let ahead = |deg: f32| vec3(deg.to_radians().sin(), deg.to_radians().cos(), 0.0);
         let (f, r) = (ahead(turned - 18.0), ahead(turned + 72.0));
         let dip = 0.279_252_7f32;
-        // those in sight at once, then one more a frame: the next two on both sides
+        // the chosen one and its neighbours at once, then one more a frame
         let away = |i: usize| (i as f32 * 18.0 - 162.0 - turned).abs();
-        let mut new: Vec<usize> =
-            (0..sale.len()).filter(|&i| away(i) < 96.0 && !self.engines.contains_key(&engine_key(&sale[i].name, sale[i].look()))).collect();
-        new.sort_by(|&a, &b| away(a).total_cmp(&away(b)));
-        let seen = new.iter().filter(|&&i| away(i) < 60.0).count();
-        for i in new.into_iter().take(seen.max(1)) {
+        let mut wanted: Vec<usize> = (0..sale.len()).filter(|&i| away(i) < 96.0).collect();
+        wanted.sort_by(|&a, &b| away(a).total_cmp(&away(b)));
+        let mut more = 1;
+        for i in wanted {
+            if !self.engines.contains_key(&engine_key(&sale[i].name, sale[i].look())) {
+                if away(i) >= 27.0 && more == 0 {
+                    break;
+                }
+                more = 0;
+            }
             self.engine(sale[i], sale[i].look());
         }
         let engines = |m: &mut Self, light: Light| {
@@ -4859,9 +5061,9 @@ impl Models {
         self.draw_cities(view_proj, eye);
     }
 
-    /// Industries, `small`, stations and signals (NIF, place, heading). They have edges to be seen
+    /// Industries, `small`, stations and signals (NIF, place). They have edges to be seen
     /// through, so the ground has to be there before them.
-    fn draw_standing(&mut self, view_proj: Mat4, small: &[(String, Vec3, f32)]) {
+    fn draw_standing(&mut self, view_proj: Mat4, small: &[(String, Mat4)]) {
         if !self.bare {
             self.draw_works(view_proj);
         }
@@ -4869,8 +5071,8 @@ impl Models {
         let (assets, cache) = (&self.assets, &mut self.cache);
         let little: Vec<_> = small
             .iter()
-            .filter(|s| f.sees_sphere(s.1, 900.0))
-            .filter_map(|(nif, at, h)| Some((cache.get(assets, nif)?, standing(*at, *h))))
+            .filter(|s| f.sees_sphere(s.1.w_axis.truncate(), 900.0))
+            .filter_map(|(nif, at)| Some((cache.get(assets, nif)?, *at)))
             .collect();
         let little = little.iter().map(|(m, at)| Drawn { at: *at, ..(&**m).into() });
         self.cache.draw(self.stands.drawn(self.chosen[0]).filter(|d| d.model.seen_at(&f, d.at)).chain(little));
@@ -4969,6 +5171,98 @@ fn train_near(t: &Train, game: &Game, view: &smr_game::frustum::Frustum) -> bool
 /// Where the first industry of this kind in the country is.
 fn industry_named(world: &World, name: &str) -> Option<[f32; 2]> {
     world.industries.iter().find(|i| world.industry_types[i.ty].name == name && i.city.is_none()).map(|i| i.pos)
+}
+
+/// What a script asks of the game: the camera over a place, where one is in the window, a train.
+fn answer(line: &str, game: &mut Game, cam: &mut Cam) {
+    let v: Vec<&str> = line.split(' ').collect();
+    let n = |k: usize| v[k].parse::<f32>().expect("a number");
+    let place = |k: usize| {
+        let name = v[k..].join(" ");
+        script::place(game, &name).unwrap_or_else(|| panic!("no city, industry or train {name}"))
+    };
+    let at = match v[0] {
+        "go" => {
+            let p = place(2);
+            (cam.target, cam.dist, cam.pitch, cam.free) = (p.into(), n(1), camera_pitch(n(1)), true);
+            let eye = cam.eye();
+            cam.floor = game.world.height_at([eye.x, eye.y]) + OVER_GROUND;
+            return cam.settle();
+        }
+        "dot" => routeui::station_at(game, n(1) as usize),
+        // the next page of news, or a mayor's mission
+        "event" => return game.fire_event(),
+        "mission" => {
+            game.offer_mayor();
+            return;
+        }
+        // `line`: two depots and track between them, at the nearest cities where that can be built
+        "line" => {
+            let at: Vec<(String, [f32; 2])> = game.world.cities.iter().map(|c| (c.name.clone(), c.pos)).collect();
+            let far = |&(a, b): &(usize, usize)| (at[a].1[0] - at[b].1[0]).hypot(at[a].1[1] - at[b].1[1]);
+            let mut pairs: Vec<(usize, usize)> =
+                (0..at.len()).flat_map(|a| (0..a).map(move |b| (a, b))).filter(|p| far(p) > 2500.0).collect();
+            pairs.sort_by(|a, b| far(a).total_cmp(&far(b)));
+            let done = pairs.iter().find(|p| {
+                let before = (game.net.clone(), game.players[0].cash, game.players[0].ledger.clone());
+                let built = game.demo(&at[p.0].0, &at[p.1].0);
+                if built.is_err() {
+                    (game.net, game.players[0].cash, game.players[0].ledger) = before;
+                }
+                built.is_ok()
+            });
+            eprintln!("line: {:?}", done.map(|p| (&at[p.0].0, &at[p.1].0)));
+            return;
+        }
+        // `train ENGINE:GOOD,GOOD`: full wagons between the player's last two stations, in place of
+        // the trains there were; no engine: the usual one; `*N`: the N-th eight of the map's goods
+        "train" => {
+            let what = v[1..].join(" ");
+            let (engine, goods) = what.split_once(':').expect("ENGINE:GOODS");
+            let named = |name: &str| game.world.goods.iter().position(|g| g.name == name).unwrap_or_else(|| panic!("no good {name}"));
+            let goods: Vec<usize> = match goods.strip_prefix('*') {
+                Some(k) => (0..game.world.goods.len()).skip(k.parse::<usize>().expect("a number") * 8).take(8).collect(),
+                None => goods.split(',').filter(|g| !g.is_empty()).map(named).collect(),
+            };
+            let engine = if engine.is_empty() {
+                game.usual_engine()
+            } else {
+                game.world.engines.iter().position(|e| e.name == engine || e.title == engine)
+            };
+            let mine: Vec<usize> = (0..game.net.stations.len()).filter(|&s| game.net.stations[s].owner == 0).collect();
+            let [.., from, to] = mine[..] else { panic!("two stations") };
+            game.trains.clear();
+            let Some(engine) = engine else {
+                return eprintln!("train: only {:?}", game.world.engines.iter().map(|e| (&e.name, &e.title)).collect::<Vec<_>>());
+            };
+            match game.buy_train_with(engine, from, to, &goods) {
+                Ok(t) => {
+                    for g in goods {
+                        let car = game.trains[t].engine.new_car(g);
+                        game.trains[t].cars.push(smr_game::economy::Car { amount: 1.0, ..car });
+                    }
+                    // until it has gone its own length, or as far as the line lets it
+                    let x = &game.trains[t];
+                    let (mut last, out) = (x.dist, x.dist + x.engine_len() + x.cars.iter().map(|c| x.car_len(c)).sum::<f32>());
+                    for _ in 0..600 {
+                        match game.trains.get(t) {
+                            Some(x) if x.dist < out && x.dist >= last => last = x.dist,
+                            _ => break,
+                        }
+                        game.step();
+                    }
+                }
+                Err(e) => eprintln!("train: {e:#}"),
+            }
+            return;
+        }
+        _ => {
+            let p = place(3);
+            let q = cam.camera().matrix().project_point3(vec3(p[0] + n(1), p[1] + n(2), p[2]));
+            vec2((q.x + 1.0) * screen_width(), (1.0 - q.y) * screen_height()) / 2.0
+        }
+    };
+    *script::PLACE.lock().unwrap() = at;
 }
 
 /// Trees, rocks and shrubs from the atlas, instanced on the GPU.
@@ -5142,12 +5436,6 @@ async fn can_load(path: &std::path::Path) -> bool {
     }
 }
 
-/// Scenario folder and map layout a save was made on.
-fn saved_folder(install: &std::path::Path, path: &std::path::Path) -> Option<(String, Layout)> {
-    let (name, layout) = Game::saved_map(path).ok()?;
-    world::scenarios(install).into_iter().find(|(_, s)| *s == name).map(|(f, _)| (f, layout))
-}
-
 fn quick_save_path() -> std::path::PathBuf {
     save_dir().join("quick.json")
 }
@@ -5169,8 +5457,8 @@ fn vehicle_place(t: &Train, game: &Game, front: f32, c: &smr_game::model::Coupli
 }
 
 /// Tenders and wagons are built per model and logo.
-fn vehicle_key(kfm: &str, logo: u8) -> String {
-    format!("{kfm}|{logo}")
+fn vehicle_key(kfm: &str, dummies: &str, logo: u8) -> String {
+    format!("{kfm}|{dummies}|{logo}")
 }
 
 /// Engine models are built per engine, skin and logo.
@@ -5208,6 +5496,12 @@ struct BuyDialog {
     listing: droplist::DropList,
     /// The engine picker is open, showing this engine.
     picking: Option<usize>,
+    /// The engines found in the list, in their order: the hall goes through these. Empty: all.
+    found: Vec<usize>,
+    /// What each engine on sale would do on this route, while the picker is open.
+    fits: Option<Vec<(usize, smr_game::worth::Fit)>>,
+    /// When a button held down there goes on to the next engine.
+    again: f64,
 }
 
 /// Nothing chosen yet.
@@ -5226,6 +5520,9 @@ const NO_ROUTE: BuyDialog = BuyDialog {
     rolled: std::cell::Cell::new((0, 0)),
     listing: droplist::DropList::SHUT,
     picking: None,
+    found: Vec::new(),
+    fits: None,
+    again: f64::INFINITY,
 };
 
 impl BuyDialog {
@@ -5262,6 +5559,41 @@ impl BuyDialog {
 }
 
 impl BuyDialog {
+    /// The engines the hall goes through.
+    fn hall(&self, game: &Game) -> Vec<usize> {
+        let sale = game.engines_for_sale();
+        let found: Vec<usize> = self.found.iter().copied().filter(|e| sale.contains(e)).collect();
+        if found.is_empty() { sale } else { found }
+    }
+
+    /// Reckon once what the engines would do on this route when the hall opens.
+    fn weigh(&mut self, game: &Game) {
+        if self.picking.is_none() {
+            (self.fits, self.found) = (None, Vec::new());
+        } else if self.fits.is_none() {
+            let sale = game.engines_for_sale();
+            let fits = game.fits(&self.stops, &self.plan, self.train, &sale).unwrap_or_default();
+            self.fits = Some(sale.into_iter().zip(fits).collect());
+        }
+    }
+
+    /// The route in words, for the list of engines.
+    fn about(&self, game: &Game) -> String {
+        if self.stops.len() < 2 {
+            return "Choose the stations and cars first to see how much each engine would earn.".into();
+        }
+        let ends: Vec<&str> = self.stops.iter().map(|&s| game.net.stations[s].name.as_str()).collect();
+        let ends = ends.join(" - ");
+        if self.fits.as_ref().is_none_or(|f| f.is_empty()) {
+            return format!("{ends}: not connected by track yet.");
+        }
+        // the most cars of each good it has at once
+        let most = |g: usize| self.plan.iter().map(|p| p.with_good(g)).max().unwrap_or(0);
+        let cars: Vec<String> =
+            (0..game.world.goods.len()).filter(|&g| most(g) > 0).map(|g| format!("{} {}", most(g), game.world.goods[g].name)).collect();
+        if cars.is_empty() { format!("{ends}, with the best cars for each engine") } else { format!("{ends}, cars: {}", cars.join(", ")) }
+    }
+
     /// The next stop; with `on` (Copy Consist Changes to Following Stops) it starts with the previous
     /// stop's consist.
     fn add_stop(&mut self, s: usize, on: bool) {
@@ -5457,9 +5789,10 @@ fn draw_feature(game: &Game, e: usize, time: f32, models: Option<&mut Models>, t
 }
 
 /// The in-game menu: buttons and their tooltips.
-const GAME_MENU: [(&str, &str); 7] = [
+const GAME_MENU: [(&str, &str); 8] = [
     ("Resume Game", "Continue the game you are currently playing."),
     ("Options", "The options screen allows you to change settings in the game."),
+    ("Game Rules", "Change the rules of this game, add cash, skip time and more."),
     ("Save Game", "Save the game so you can continue playing it at a later point."),
     ("Load Game", "Load and continue playing a previously saved game."),
     ("Retire", "Retire your position over the railroads and see how you scored!"),
@@ -5512,7 +5845,10 @@ fn draw_keys() {
 
 /// The menu's window, as big as its buttons ask.
 fn game_menu_frame() -> Rect {
-    ui::centred(GAME_MENU.iter().map(|m| ui::push_width(m.0) + 40.0).fold(180.0, f32::max).ceil(), 284.0)
+    ui::centred(
+        GAME_MENU.iter().map(|m| ui::push_width(m.0) + 40.0).fold(180.0, f32::max).ceil(),
+        28.5 + 32.0 * (GAME_MENU.len() + 1) as f32 - 0.5,
+    )
 }
 
 fn game_menu_rect(i: usize) -> Rect {
@@ -5523,7 +5859,7 @@ fn game_menu_rect(i: usize) -> Rect {
 fn draw_game_menu(train_table: bool, mouse: Vec2) {
     ui::window(game_menu_frame(), "Main Menu");
     for (i, &(title, desc)) in GAME_MENU.iter().enumerate() {
-        let (r, on) = (game_menu_rect(i), i != 4 || !train_table);
+        let (r, on) = (game_menu_rect(i), i != 5 || !train_table);
         ui::button_if(r, title, on, mouse);
         tips::over(r, mouse, tips::says(if on { desc } else { "No retiring in train table mode." }));
     }
@@ -5961,8 +6297,15 @@ mod tests {
         if !install.exists() {
             return;
         }
-        let world = World::load_us_east(&install).unwrap();
-        let half = smr_game::world::MAP_HALF;
+        for size in [0, 2] {
+            the_mouse_points_at_drawn_land_of(&World::load_layout(&install, "US_East", Layout { size, ..Layout::default() }).unwrap());
+        }
+    }
+
+    fn the_mouse_points_at_drawn_land_of(world: &World) {
+        let half = world.map_half();
+        // fifty cells of land are drawn beyond the edges
+        let edge = -world.grid_to_world([0.0, 0.0])[0] + 50.0 * 64.0;
         let (mut land, mut none) = (0, 0);
         for size in [vec2(1280.0, 800.0), vec2(3420.0, 2138.0), vec2(700.0, 1600.0), Vec2::ONE] {
             for k in 0..60 {
@@ -5982,9 +6325,9 @@ mod tests {
                 let m = Mat4::perspective_rh_gl(fov, size.x / size.y, 100.0, 150_000.0) * Mat4::look_at_rh(cam.eye(), cam.target, Vec3::Z);
                 for i in 0..200 {
                     let mouse = vec2((i % 20) as f32 - 5.0, (i / 20) as f32 - 3.0) * vec2(300.0, 311.0) + vec2(26.0, 11.0);
-                    let hit = pointed_ground(&world, mouse_ray(&m, mouse, size), size);
+                    let hit = pointed_ground(world, mouse_ray(&m, mouse, size), size);
                     if let Some(p) = hit {
-                        assert!(size != Vec2::ONE && p.x.abs().max(p.y.abs()) <= 300.0 * 64.0 + 50.0 * 64.0, "{p} {mouse} {size}");
+                        assert!(size != Vec2::ONE && p.x.abs().max(p.y.abs()) <= edge, "{p} {mouse} {size}");
                         land += 1;
                     } else {
                         // within a window of usual shape there is land everywhere
@@ -6019,6 +6362,19 @@ mod tests {
         assert!((ride.dist - RIDE_DIST[0]).abs() < 0.1);
         assert_eq!((main.target, main.goal), (train, (train.truncate(), DIST[0], 1.0)));
         assert!(ride.floor > OVER_GROUND);
+    }
+
+    #[test]
+    fn farther_out_the_camera_looks_down_on_the_map() {
+        let deg = |d: f32| camera_pitch(d).to_degrees();
+        assert!((deg(DIST[1]) - 35.0).abs() < 1e-3 && (deg(4.0 * DIST[1]) - 62.0).abs() < 1e-3 && deg(1e6) < 62.1);
+        // without a jump where the original ends
+        for d in (4250..60_000).step_by(50) {
+            assert!((0.0..0.2).contains(&(deg(d as f32 + 50.0) - deg(d as f32) + 0.01)), "{d}");
+        }
+        assert_eq!([0, 1].map(|k| farthest(k, 13_000.0)), [DIST[1], 2.0 * DIST[1]]);
+        assert!(farthest(2, 13_000.0) > 50_000.0 && farthest(2, 26_000.0) > 100_000.0);
+        assert_eq!([beyond(6000.0), beyond(DIST[1]), beyond(3.0 * DIST[1])], [0.0, 0.0, 2.0]);
     }
 
     #[test]

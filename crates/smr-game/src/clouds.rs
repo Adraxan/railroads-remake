@@ -1,33 +1,35 @@
 //! The layer of clouds (drawn): a sheet high over the map. Its
 //! shadows wander over the ground, and it is seen itself for a while when the camera goes far out.
 
-use crate::world::{GRID, SPACING};
+use crate::world::{SPACING, World};
 use anyhow::Result;
 use macroquad::prelude::*;
 use std::path::Path;
 
 const HIGH: f32 = 3500.0;
-/// The sheet reaches twice as far as the ground; its picture repeats 8 times across it.
-const REACH: f32 = (GRID - 1) as f32 * SPACING;
-const SPAN: f32 = 2.0 * REACH / 8.0;
+/// The sheet reaches twice as far as the ground; its picture repeats 8 times across it on the
+/// game's own maps.
+const SPAN: f32 = 2.0 * 600.0 * SPACING / 8.0;
 
 /// The place in the picture of what is over `at` after `time` seconds: it drifts east and a
 /// little to the north.
 fn picture_at(at: Vec2, time: f32) -> Vec2 {
-    vec2(at.x + REACH, REACH - at.y) / SPAN + vec2(-(time / 150.0).fract(), (time / 700.0).fract())
+    vec2(at.x, -at.y) / SPAN + vec2(-(time / 150.0).fract(), (time / 700.0).fract())
 }
 
 pub struct Clouds {
     pub picture: Texture2D,
+    /// From the middle of the sheet to its edges.
+    reach: f32,
     /// How much of them is left to see: it goes in ten seconds of looking at them from above,
     /// and comes back in ten closer to the ground.
     left: f32,
 }
 
 impl Clouds {
-    pub fn new(install: &Path) -> Result<Self> {
+    pub fn new(install: &Path, world: &World) -> Result<Self> {
         let picture = crate::scene3d::load_dds(&crate::files::file(install, "Assets/Terrain/Clouds/clouds2.dds"), true)?;
-        Ok(Self { picture, left: 0.0 })
+        Ok(Self { picture, reach: (world.grid - 1) as f32 * SPACING, left: 0.0 })
     }
 
     /// For a picture taken from the sun with `view`: what to take a place in it (-1 to 1, and 1)
@@ -61,8 +63,9 @@ impl Clouds {
             let uv = picture_at(vec2(x, y), time);
             Vertex::new(x, y, HIGH, uv.x, uv.y, Color::new(1.0, 1.0, 1.0, k * self.left))
         };
+        let far = self.reach;
         draw_mesh(&Mesh {
-            vertices: vec![corner(-REACH, -REACH), corner(REACH, -REACH), corner(REACH, REACH), corner(-REACH, REACH)],
+            vertices: vec![corner(-far, -far), corner(far, -far), corner(far, far), corner(-far, far)],
             indices: vec![0, 1, 2, 0, 2, 3],
             texture: Some(self.picture.clone()),
         });

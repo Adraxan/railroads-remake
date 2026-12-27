@@ -3,7 +3,7 @@
 
 use crate::cities::Lcg;
 use crate::terrain_mat::MATERIALS;
-use crate::world::{GRID, SPACING, World, world_to_grid};
+use crate::world::{GRID, SPACING, World};
 
 /// What sets one game's map apart from another of the same scenario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -12,6 +12,9 @@ pub struct Layout {
     pub seed: u32,
     pub land: bool,
     pub cities: bool,
+    /// Map size (ours, `bigmap`): 0 the scenario's own.
+    #[serde(default)]
+    pub size: u8,
     /// Industries placed draw for draw as in the original, cities and types in the order of its
     /// tables. Older saves stand on the map of our first generator.
     #[serde(default)]
@@ -31,11 +34,10 @@ impl Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { seed: 1830, land: false, cities: false, exact: true, apart: true }
+        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true }
     }
 }
 
-const N: i32 = GRID as i32;
 /// Generators work on every fourth sample.
 const STEP: i32 = 4;
 /// Not yet decided (the `known` plane).
@@ -51,12 +53,10 @@ fn below(rng: &mut Lcg, n: i32) -> i32 {
     (rng.next() as f32 * n as f32 / 32768.0) as i32
 }
 
-fn at(x: i32, y: i32) -> usize {
-    (y.clamp(0, N - 1) * N + x.clamp(0, N - 1)) as usize
-}
-
 struct Land<'a> {
     rng: &'a mut Lcg,
+    /// Samples per side.
+    n: i32,
     height: Vec<u8>,
     material: Vec<u8>,
     /// Level at which a sample was decided, [`OPEN`] before.
@@ -69,19 +69,21 @@ struct Land<'a> {
 /// New heights, materials and woods. The scenario keeps its shape in one way: the
 /// sea only comes in where its own ground was low.
 pub fn randomize_land(world: &mut World, trees: &[u8], rng: &mut Lcg) {
-    let size = GRID * GRID;
+    let (size, n) = (world.grid * world.grid, world.grid as i32);
     let mut l = Land {
         rng,
+        n,
         height: std::mem::take(&mut world.source),
         material: vec![0; size],
         known: vec![OPEN; size],
         mark: vec![0; size],
         tree: vec![0; size],
     };
-    for y in (0..N).step_by(STEP as usize) {
-        for x in (0..N).step_by(STEP as usize) {
-            if l.height[at(x, y)] > 50 {
-                l.mark[at(x, y)] = 2;
+    for y in (0..n).step_by(STEP as usize) {
+        for x in (0..n).step_by(STEP as usize) {
+            let i = l.at(x, y);
+            if l.height[i] > 50 {
+                l.mark[i] = 2;
             }
         }
     }
@@ -91,7 +93,7 @@ pub fn randomize_land(world: &mut World, trees: &[u8], rng: &mut Lcg) {
     l.fill();
     l.rivers();
     for _ in 0..400 + below(l.rng, 301) {
-        let (x, y) = (below(l.rng, N), below(l.rng, N));
+        let (x, y) = (below(l.rng, n), below(l.rng, n));
         let (a, b) = (below(l.rng, 121), below(l.rng, 121));
         l.wood(trees, x, y, a, b);
     }
@@ -103,9 +105,13 @@ pub fn randomize_land(world: &mut World, trees: &[u8], rng: &mut Lcg) {
 }
 
 impl Land<'_> {
+    fn at(&self, x: i32, y: i32) -> usize {
+        (y.clamp(0, self.n - 1) * self.n + x.clamp(0, self.n - 1)) as usize
+    }
+
     /// A random sample of the coarse grid.
     fn spot(&mut self) -> (i32, i32) {
-        let n = (N - 1) / STEP + 1;
+        let n = (self.n - 1) / STEP + 1;
         let x = below(self.rng, n) * STEP;
         (x, below(self.rng, n) * STEP)
     }
@@ -123,14 +129,15 @@ impl Land<'_> {
             for _ in 0..n {
                 let (x, y) = self.near(c, n);
                 let d = (((x - c.0).pow(2) + (y - c.1).pow(2)) as f32).sqrt() as i32;
-                let i = at(x, y);
+                let i = self.at(x, y);
                 self.material[i] = 9;
                 self.height[i] = (200 - 2 * d + below(self.rng, 51)) as u8;
                 self.known[i] = 1;
                 // the original divides by the step here and so marks the map's corner
                 let (gx, gy) = (x / STEP, y / STEP);
                 for (dx, dy) in [(0, 0), (STEP, 0), (0, STEP), (STEP, STEP)] {
-                    self.mark[at(gx + dx, gy + dy)] = 1;
+                    let i = self.at(gx + dx, gy + dy);
+                    self.mark[i] = 1;
                 }
             }
         }
@@ -140,21 +147,23 @@ impl Land<'_> {
     fn hills(&mut self) {
         for _ in 0..4 {
             let (x, y) = self.spot();
-            if self.mark[at(x, y)] == 0 {
-                self.height[at(x, y)] = 0;
-                self.known[at(x, y)] = 1;
+            if self.mark[self.at(x, y)] == 0 {
+                let i = self.at(x, y);
+                self.height[i] = 0;
+                let i = self.at(x, y);
+                self.known[i] = 1;
             }
         }
         for (count, base, spread) in [(200, 100, 31), (40, 65, 21)] {
             for _ in 0..count {
                 let c = self.spot();
-                if self.mark[at(c.0, c.1)] != 0 {
+                if self.mark[self.at(c.0, c.1)] != 0 {
                     continue;
                 }
                 let n = 3 + below(self.rng, 7);
                 for _ in 0..n {
                     let (x, y) = self.near(c, n);
-                    let i = at(x, y);
+                    let i = self.at(x, y);
                     self.material[i] = [0, 1, 2, 13, 14, 25, 26, 27][below(self.rng, 8) as usize];
                     self.height[i] = (base + below(self.rng, spread)) as u8;
                     self.known[i] = 1;
@@ -163,7 +172,7 @@ impl Land<'_> {
         }
         for _ in 0..1000 {
             let (x, y) = self.spot();
-            let i = at(x, y);
+            let i = self.at(x, y);
             if self.mark[i] != 1 {
                 self.height[i] = (50 + below(self.rng, 16)) as u8;
                 self.material[i] = [0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 2, 25, 26, 27][below(self.rng, 15) as usize];
@@ -174,18 +183,18 @@ impl Land<'_> {
 
     /// The sea enters from one place on every side.
     fn sea(&mut self) {
-        let quarter = (N - 1) / (STEP * 4) * STEP;
-        let far = (N - 1) / STEP * STEP;
+        let quarter = (self.n - 1) / (STEP * 4) * STEP;
+        let far = (self.n - 1) / STEP * STEP;
         for (side, a, b) in [(0, 60, 150), (1, 200, 400), (2, 60, 200), (3, 200, 400)] {
-            let k = quarter + below(self.rng, (N - 1) / (STEP * 2) + 1) * STEP;
+            let k = quarter + below(self.rng, (self.n - 1) / (STEP * 2) + 1) * STEP;
             let (x, y) = [(0, k), (k, 0), (far, k), (k, far)][side];
             self.flood(x, y, a, b);
         }
     }
 
     fn flood(&mut self, x: i32, mut y: i32, mut a: i32, mut b: i32) {
-        while (0..N).contains(&x) && (0..N).contains(&y) {
-            let i = at(x, y);
+        while (0..self.n).contains(&x) && (0..self.n).contains(&y) {
+            let i = self.at(x, y);
             let (h, set) = (self.height[i] as i32, self.known[i] == 1);
             if (set && h == 0) || self.mark[i] != 0 || (h > 90 && set && h < rand_int(self.rng, 345) - 90) {
                 return;
@@ -210,23 +219,24 @@ impl Land<'_> {
     /// The rest, coarse to fine: every open sample takes the mean of the decided ones within
     /// `reach`, near ones counting most, give or take how much they differ.
     fn fill(&mut self) {
-        for y in 0..N {
-            for x in 0..N {
+        for y in 0..self.n {
+            for x in 0..self.n {
                 let (gx, gy) = (x / STEP * STEP, y / STEP * STEP);
                 let wet = |(dx, dy): (i32, i32)| {
-                    let i = at(gx + dx, gy + dy);
+                    let i = self.at(gx + dx, gy + dy);
                     self.height[i] == 0 && self.known[i] == 1
                 };
                 if [(0, 0), (STEP, 0), (0, STEP), (STEP, STEP)].into_iter().all(wet) {
-                    self.height[at(x, y)] = 0;
+                    let i = self.at(x, y);
+                    self.height[i] = 0;
                 }
             }
         }
         for (pass, reach) in [41, 29, 19, 13, 7, 5, 3, 2].into_iter().enumerate() {
             let level = pass as u8 + 2;
-            for y in (0..N).step_by(reach as usize / 2) {
-                for x in (0..N).step_by(reach as usize / 2) {
-                    if self.known[at(x, y)] == OPEN {
+            for y in (0..self.n).step_by(reach as usize / 2) {
+                for x in (0..self.n).step_by(reach as usize / 2) {
+                    if self.known[self.at(x, y)] == OPEN {
                         self.fill_one(x, y, reach, level);
                     }
                 }
@@ -235,13 +245,13 @@ impl Land<'_> {
     }
 
     fn fill_one(&mut self, x: i32, y: i32, reach: i32, level: u8) {
-        let (x0, x1, y0, y1) = ((x - reach).max(0), (x + reach).min(N), (y - reach).max(0), (y + reach).min(N));
+        let (x0, x1, y0, y1) = ((x - reach).max(0), (x + reach).min(self.n), (y - reach).max(0), (y + reach).min(self.n));
         let far = (((x - x0).pow(2) + (y - y0).pow(2)) as f32).sqrt();
         let weight = |xx: i32, yy: i32| (far - (((xx - x).pow(2) + (yy - y).pow(2)) as f32).sqrt()).powi(2);
         let (mut total, mut sum, mut mats) = (0.0f32, 0.0f32, [0.0f32; 38]);
         for yy in y0..y1 {
             for xx in x0..x1 {
-                let i = at(xx, yy);
+                let i = self.at(xx, yy);
                 if self.known[i] < level && (xx, yy) != (x, y) {
                     let w = weight(xx, yy);
                     total += w;
@@ -254,7 +264,7 @@ impl Land<'_> {
         let mut off = 0.0f32;
         for yy in y0..y1 {
             for xx in x0..x1 {
-                let i = at(xx, yy);
+                let i = self.at(xx, yy);
                 if self.known[i] < level && (xx, yy) != (x, y) {
                     let w = weight(xx, yy);
                     off += (self.height[i] as f32 - mean).powi(2) * w;
@@ -263,7 +273,7 @@ impl Land<'_> {
         }
         let rough = (off / total).sqrt() * 1.25;
         let h = (mean as i32 + below(self.rng, rough as i32 + 1) - (rough * 0.5) as i32).clamp(0, 255);
-        let i = at(x, y);
+        let i = self.at(x, y);
         self.height[i] = h as u8;
         let mut scale = |ids: &[usize], f: f32| ids.iter().for_each(|&m| mats[m] *= f);
         if h > 115 {
@@ -313,18 +323,18 @@ impl Land<'_> {
     /// Two rivers across and two down, then their banks.
     fn rivers(&mut self) {
         for id in 20..24 {
-            let (a, b) = (below(self.rng, N), below(self.rng, N));
-            let (from, to) = if id < 22 { ((0, a), (N - 1, b)) } else { ((a, 0), (b, N - 1)) };
+            let (a, b) = (below(self.rng, self.n), below(self.rng, self.n));
+            let (from, to) = if id < 22 { ((0, a), (self.n - 1, b)) } else { ((a, 0), (b, self.n - 1)) };
             self.river(from, to, id);
         }
-        for y in 0..N {
-            for x in 0..N {
-                if self.mark[at(x, y)] < 20 {
+        for y in 0..self.n {
+            for x in 0..self.n {
+                if self.mark[self.at(x, y)] < 20 {
                     continue;
                 }
                 for dx in -3..=3i32 {
                     for dy in -3..=3i32 {
-                        let i = at(x + dx, y + dy);
+                        let i = self.at(x + dx, y + dy);
                         let h = self.height[i];
                         self.height[i] = if dx.abs() < 3 && dy.abs() < 3 {
                             1
@@ -379,10 +389,10 @@ impl Land<'_> {
                 } else {
                     (x, y + dir.1)
                 };
-                if !(0..N).contains(&nx) || !(0..N).contains(&ny) {
+                if !(0..self.n).contains(&nx) || !(0..self.n).contains(&ny) {
                     return;
                 }
-                let i = at(nx, ny);
+                let i = self.at(nx, ny);
                 if self.height[i] == 1 && self.mark[i] != id {
                     return;
                 }
@@ -394,10 +404,10 @@ impl Land<'_> {
                     moved = true;
                     break;
                 }
-                if self.height[at(x + dir.0, y)] > 95 {
+                if self.height[self.at(x + dir.0, y)] > 95 {
                     v.0 -= dir.0 as f32 * 10.0;
                 }
-                if self.height[at(x, y + dir.1)] > 95 {
+                if self.height[self.at(x, y + dir.1)] > 95 {
                     v.1 -= dir.1 as f32 * 10.0;
                 }
             }
@@ -409,8 +419,8 @@ impl Land<'_> {
 
     /// A wood spreads over ground between 50 and 100.
     fn wood(&mut self, trees: &[u8], x: i32, mut y: i32, mut a: i32, mut b: i32) {
-        while (0..N).contains(&x) && (0..N).contains(&y) && self.tree[at(x, y)] == 0 {
-            let i = at(x, y);
+        while (0..self.n).contains(&x) && (0..self.n).contains(&y) && self.tree[self.at(x, y)] == 0 {
+            let i = self.at(x, y);
             (a, b) = (a.max(0), b.max(0));
             if !(50..=100).contains(&self.height[i]) {
                 return;
@@ -450,10 +460,15 @@ pub fn randomize_cities(world: &mut World, rng: &mut Lcg) {
                 let (x, y) = (below(rng, 301), below(rng, 301));
                 let apart = (3000.0 - (tries + round / 20) as f32 * 0.5).max(1500.0);
                 let Ok(p) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
-                let g = world_to_grid(p);
+                // the same draws over the whole of a larger map
+                let k = (world.grid - 1) as f32 / (GRID - 1) as f32;
+                let p = [p[0] * k, p[1] * k];
+                let g = world.to_grid(p);
                 let (col, row) = (g[0].round() as i32, g[1].round() as i32);
+                let n = world.grid as i32;
+                let at = |x: i32, y: i32| (y.clamp(0, n - 1) * n + x.clamp(0, n - 1)) as usize;
                 let close = done.iter().any(|(q, r)| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) - r * r < apart * apart);
-                if close || !(0..N).contains(&col) || !(0..N).contains(&row) || 900.0 / SPACING >= shore[at(col, row)] as f32 {
+                if close || !(0..n).contains(&col) || !(0..n).contains(&row) || 900.0 / SPACING >= shore[at(col, row)] as f32 {
                     continue;
                 }
                 let spots = || (row - 8..row + 8).flat_map(|y| (col - 8..col + 8).map(move |x| at(x, y)));
@@ -528,7 +543,7 @@ mod tests {
         let g = crate::game::Game::new(World::load_layout(&install, "US_East", layout).unwrap());
         let path = std::env::temp_dir().join(format!("smr-random-map-{}.json", std::process::id()));
         g.save_game(&path).unwrap();
-        assert_eq!(crate::game::Game::saved_map(&path).unwrap(), (g.world.name.clone(), layout));
+        assert_eq!(crate::game::Game::saved_map(&install, &path).unwrap(), (g.world.files.folder.clone(), layout));
         assert!(crate::game::Game::load_game(World::load_us_east(&install).unwrap(), &path).is_err(), "another map");
         let h = crate::game::Game::load_game(World::load_layout(&install, "US_East", layout).unwrap(), &path).unwrap();
         assert_eq!(h.world.cities[0].pos, g.world.cities[0].pos);

@@ -46,7 +46,9 @@ pub fn draw_plates(game: &Game, tex: &mut UiTex, open: &[bool], mouse: Vec2, out
     let name = live.iter().map(|&p| wide(p)).fold(if live.iter().any(|&p| shown(p)) { trade } else { 0.0 }, f32::max) + 17.0;
     let right = screen_width() - 10.0;
     let left = right - name;
-    let height: f32 = live.iter().map(|&p| if shown(p) { 103.0 } else { 50.0 }).sum();
+    // many railroads (ours) stand closer together
+    let (row, line) = if live.len() > 6 { (36.0, 11.0) } else { (50.0, 18.0) };
+    let height: f32 = live.iter().map(|&p| if shown(p) { row + 53.0 } else { row }).sum();
     let back = Rect::new(left - 31.0, 34.0, name + 41.0, height + 16.0);
     let mut rows = Vec::new();
     reports::skin(tex, "mainingame/Tint_box.tga", back, [33.0, 16.0, 0.0, 22.0], Fill::Stretch, WHITE);
@@ -78,11 +80,11 @@ pub fn draw_plates(game: &Game, tex: &mut UiTex, open: &[bool], mouse: Vec2, out
         if on {
             stocks(game, p, right, y, mouse, &mut rows);
         }
-        y += if on { 103.0 } else { 50.0 };
+        y += if on { row + 53.0 } else { row };
         if k + 1 < live.len()
             && let Some(t) = tex.tga("mainingame/Divider.tga")
         {
-            ui::tile(&t, Rect::new(0.0, 0.0, t.width(), 2.0), Rect::new(left + 5.0, y - 18.0, name - 10.0, 2.0), WHITE);
+            ui::tile(&t, Rect::new(0.0, 0.0, t.width(), 2.0), Rect::new(left + 5.0, y - line, name - 10.0, 2.0), WHITE);
         }
     }
     rows.push((back, TopButton::Window));

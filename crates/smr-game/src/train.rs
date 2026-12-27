@@ -84,7 +84,7 @@ pub fn engine_speed(e: &Engine, counter: u32, load: f32) -> f32 {
 
 /// The LocoPower patent scales 20P in the numerator only.
 pub fn engine_speed_with(e: &Engine, counter: u32, load: f32, drag: f32, power: f32) -> f32 {
-    let q = (counter / 500) as f32;
+    let q = (e.aged(counter) / 500) as f32;
     let p = 20.0 * e.power;
     let rate = ((p * power) * 300.0) / (q + 300.0) * e.speed0 * 20.0;
     let res = (p + load) + drag;
@@ -136,7 +136,8 @@ pub struct Train {
     pub strict: bool,
     /// World ticks standing at the block limit.
     pub stuck: u32,
-    /// Age in months at the owner's last review (rivals only).
+    /// Age in months at the owner's last review (rivals only); ours (`worth.rs`) keep the
+    /// age here at which it got the round it has.
     #[serde(default)]
     pub reviewed: u32,
     /// The legs after this one to the end of the loop, each to a stop index by a route from the
@@ -257,6 +258,9 @@ pub struct Train {
     pub passed: bool,
     #[serde(skip)]
     pub shown: f32,
+    /// Its plan in time (ours).
+    #[serde(default)]
+    pub table: crate::traffic::Plan,
     /// Monthly history for the report screen and the panel.
     #[serde(default)]
     pub stats: TrainStats,
@@ -492,6 +496,7 @@ impl Train {
             braking: false,
             passed: false,
             shown: 0.0,
+            table: Default::default(),
         };
         t.measure(net);
         t.dist = t.start_pos(net, from);
@@ -626,6 +631,31 @@ impl Train {
         &self.route
     }
 
+    /// Where piece `k` of its route begins.
+    pub(crate) fn starts_at(&self, k: usize) -> f32 {
+        if k == 0 { 0.0 } else { self.bounds[k - 1] }
+    }
+
+    /// Go by `ways`, each to its stop (index in `stops`), the first from the piece under the head.
+    pub(crate) fn go_by(&mut self, net: &Network, ways: Vec<(usize, Vec<(PieceId, bool)>)>) {
+        let stands = self.turned.then_some(self.limit);
+        let mut ways = ways.into_iter();
+        let Some((stop, way)) = ways.next() else { return };
+        self.route.truncate(self.route_index(self.dist));
+        self.route.extend(way);
+        self.loop_plan = ways.collect();
+        if self.turned {
+            self.loop_plan.push_front((stop, self.route[self.at_stop(net)..].to_vec()));
+        }
+        self.measure(net);
+        self.limit = stands.unwrap_or(self.limit);
+    }
+
+    /// Length of an empty car for `good`.
+    pub(crate) fn good_len(&self, good: usize) -> f32 {
+        self.engine.car_lens.get(good).copied().filter(|l| *l > 0.0).unwrap_or(CAR_LEN)
+    }
+
     fn piece_len(&self, net: &Network, i: usize) -> f32 {
         net.pieces[self.route[i].0].curve.length
     }
@@ -714,9 +744,12 @@ impl Train {
     }
 
     /// Whether it leaves the stop ahead the way it comes in, as asked when it set out
-    /// for it. The end of the loop is not looked past: there it turns as the next one begins.
+    /// for it (a train that plans its way anew at every stop asks there). The end of the loop is not
+    /// looked past: there it turns as the next one begins.
     fn turns_ahead(&self, net: &Network) -> bool {
-        self.turns.unwrap_or_else(|| self.leg != 0 && self.next_route(net).is_some_and(|(_, r)| r[0].1 != self.route[self.at_stop(net)].1))
+        self.turns
+            .filter(|_| !crate::ways::smart())
+            .unwrap_or_else(|| self.leg != 0 && self.next_route(net).is_some_and(|(_, r)| r[0].1 != self.route[self.at_stop(net)].1))
     }
 
     /// Ask it for the stop it now sets out for.
@@ -733,7 +766,7 @@ impl Train {
 
     /// How much further ahead of the engine's origin its front hookup is than the back one behind:
     /// the stop point is counted from the origin and the back hookup.
-    fn skew(&self) -> f32 {
+    pub(crate) fn skew(&self) -> f32 {
         if self.engine.loco_len > 0.0 { 2.0 * self.engine.front - self.engine.loco_len } else { 0.0 }
     }
 
@@ -770,7 +803,10 @@ impl Train {
 
     /// The next leg as planned at the start of the loop, unless a detour ended on another platform.
     fn planned(&self, at: PieceId) -> Option<&(usize, Vec<(PieceId, bool)>)> {
-        self.loop_plan.front().filter(|x| x.0 == (self.leg + 1) % self.stops.len() && x.1.first().is_some_and(|r| r.0 == at))
+        let next = |n: usize| {
+            n == (self.leg + 1) % self.stops.len() || crate::ways::smart() && Some(n) == self.follows(self.leg, self.stations[1])
+        };
+        self.loop_plan.front().filter(|x| next(x.0) && x.1.first().is_some_and(|r| r.0 == at))
     }
 
     /// Plan the legs from platform `at` of stop `leg` to the end of the loop, if every stop of it
@@ -863,7 +899,10 @@ impl Train {
     /// and cargo. False when it cannot run the loop from here.
     pub fn begin_loop(&mut self, net: &Network) -> bool {
         let i = self.at_stop(net);
-        let Some(plan) = self.plan_loop(net, 0, self.route[i].0) else { return false };
+        let planned = crate::ways::smart() && self.planned(self.route[i].0).is_some();
+        let Some(plan) = (if planned { Some(self.loop_plan.clone()) } else { self.plan_loop(net, 0, self.route[i].0) }) else {
+            return false;
+        };
         let (next, way) = plan[0].clone();
         self.loop_plan = plan;
         let turns = way[0].1 != self.route[i].1;
@@ -1255,6 +1294,7 @@ impl Train {
         if self.ran.contains(&p) {
             self.ran.push(new);
         }
+        self.table.split(p, new);
         let len = |q: PieceId| net.pieces[q].curve.length;
         if cut.0 == p {
             let (first, second, s) = if cut.1 { (p, new, s) } else { (new, p, long - s) };
@@ -1485,6 +1525,12 @@ impl Train {
         ways.sort_by(|a, b| a.0.total_cmp(&b.0));
         if here == goal {
             ways.push((0.0, false));
+            // (one that plans its way turns when its place at the stop lies behind it: ours)
+            if crate::ways::smart() {
+                let (into, stop) = (self.dist - if i == 0 { 0.0 } else { self.bounds[i - 1] }, net.stop_on_way(self.stops[leg], here));
+                let stop = if on { stop } else { net.pieces[here].curve.length - stop };
+                ways.insert(0, (0.0, into > stop + self.length() * 0.5));
+            }
         }
         let tail = (self.dist - self.length()).max(0.0);
         let first = self.bounds.partition_point(|&b| b <= tail).min(i);
@@ -1559,6 +1605,7 @@ impl Train {
     /// with none of those to the nearest of all. False when there is no way.
     pub fn after_removal(&mut self, net: &Network, removed: PieceId, moved: PieceId, free: impl Fn(PieceId) -> bool) -> bool {
         let renum = |q: PieceId| Network::renumber(q, removed, moved);
+        self.table.renumber(removed, moved);
         self.ran.retain(|&q| q != removed);
         self.ran.iter_mut().for_each(|q| *q = renum(*q));
         let later = self.loop_plan.iter().any(|x| x.1.iter().any(|r| r.0 == removed));
@@ -1682,6 +1729,7 @@ mod tests {
 
     fn grasshopper() -> Engine {
         Engine {
+            wear: 1.0,
             icon: None,
             name: "Grasshopper".into(),
             title: String::new(),
@@ -1692,6 +1740,7 @@ mod tests {
             cost: 20000,
             maintenance: 500,
             kfm: String::new(),
+            dummies: String::new(),
             tender: None,
             car: String::new(),
             len: 0.0,

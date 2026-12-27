@@ -73,9 +73,18 @@ pub struct Rule {
     looped: bool,
 }
 
+/// A list of sounds with those of the mods and of a player's map laid over it, which stand for it in
+/// the original: most of them were made from older ones and lack some sounds.
+fn list(install: &Path, name: &str) -> String {
+    smr_game::lists::layers(install, &format!("Assets/XML/Audio/{name}"))
+        .into_iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect()
+}
+
 /// Every sound script by its name.
 fn rules(install: &Path) -> HashMap<String, Rule> {
-    let read = |f: &str| std::fs::read_to_string(smr_game::files::file(install, &format!("Assets/XML/Audio/{f}"))).unwrap_or_default();
+    let read = |name: &str| list(install, name);
     let defines = read("AudioDefines.xml");
     let files: HashMap<&str, &str> = values(&defines, "SoundData", "SoundID", "Filename").into_iter().collect();
     let mut all = HashMap::new();
@@ -532,8 +541,7 @@ pub struct Ambience {
 
 impl Ambience {
     pub fn new(install: &Path) -> Self {
-        let read = |p: &str| std::fs::read_to_string(smr_game::files::file(install, &format!("Assets/XML/{p}"))).unwrap_or_default();
-        let scapes: HashMap<String, Scape> = read("Audio/AudioSoundscapeScripts.xml")
+        let scapes: HashMap<String, Scape> = list(install, "AudioSoundscapeScripts.xml")
             .split("<ScriptSoundscape>")
             .skip(1)
             .filter_map(|b| {
@@ -542,7 +550,7 @@ impl Ambience {
                 Some((ids.next()?, Scape { volume, scripts: ids.collect() }))
             })
             .collect();
-        let scripts = read("Audio/Audio3DScripts.xml");
+        let scripts = list(install, "Audio3DScripts.xml");
         let long: HashMap<&str, &str> = values(&scripts, "Script3DSound", "ScriptID", "iMaxTimeDelay").into_iter().collect();
         let pauses = values(&scripts, "Script3DSound", "ScriptID", "iMinTimeDelay")
             .into_iter()
@@ -557,11 +565,15 @@ impl Ambience {
             .filter_map(|(id, a)| Some((id.to_string(), (a.parse().ok()?, most.get(id)?.parse().ok()?))))
             .filter(|(_, (_, b))| *b > 0.0)
             .collect();
-        let industries = values(&read("RRT_Industries.xml"), "RRTIndustry", "szName", "szSoundScape")
-            .into_iter()
-            .filter(|(_, s)| !s.is_empty())
-            .map(|(n, s)| (n.to_string(), s.to_string()))
-            .collect();
+        let mut industries = HashMap::new();
+        if let Ok(list) = smr_game::lists::tree(install, "RRT_Industries.xml") {
+            let mut all = Vec::new();
+            list.descendants("RRTIndustry", &mut all);
+            industries
+                .extend(all.iter().filter_map(|i| {
+                    Some((i.value("szName")?.to_string(), i.value("szSoundScape").filter(|s| !s.is_empty())?.to_string()))
+                }));
+        }
         Self { scapes, volume: 1.0, pauses, ahead, industries, now: None, loops: Vec::new(), others: Vec::new(), loose: Vec::new() }
     }
 
@@ -678,12 +690,20 @@ fn next_song(heard: &mut [bool], drawn: usize) -> usize {
     k
 }
 
-/// The file of a song, wherever it lies in Assets/Sounds/CityMusic.
+/// The file of a song, wherever it lies in Assets/Sounds/CityMusic; a mod may have it anywhere among
+/// its sounds.
 fn city_songs(install: &Path) -> HashMap<String, PathBuf> {
     let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    let folders = Folder::new(install, "Assets/Sounds/CityMusic");
+    let folders = ["Assets/Sounds", "Assets/Sounds/CityMusic"].map(|f| Folder::new(install, f));
     // (of songs of one name the last stays)
-    let all = folders.all().iter().rev().flat_map(|d| list(d)).flat_map(|p| if p.is_dir() { list(&p) } else { vec![p] });
+    let map = smr_game::files::map(install);
+    let own = map.iter().flat_map(|m| m.files()).map(|(_, p)| p.to_path_buf());
+    let all = folders
+        .iter()
+        .flat_map(|f| f.all().iter().rev())
+        .flat_map(|d| list(d))
+        .flat_map(|p| if p.is_dir() { list(&p) } else { vec![p] })
+        .chain(own);
     all.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")))
         .filter_map(|p| Some((p.file_stem()?.to_str()?.to_lowercase(), p.clone())))
         .collect()
@@ -911,6 +931,10 @@ mod tests {
         silent.dedup();
         // (not in the original's files either)
         assert_eq!(silent, [""; 0]);
+        // the carols of a map that a mod brings lie among the mod's other sounds
+        if smr_game::files::mods(&install).iter().any(|m| m.id == "SMRI") {
+            assert!(music.files.contains_key(&music.rules["AS3D_SANTA_HARK"].file.to_lowercase()));
+        }
     }
 
     #[test]

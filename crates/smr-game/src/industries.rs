@@ -5,8 +5,8 @@
 use crate::cities::Lcg;
 use crate::network::Grid;
 use crate::producers::Owner;
-use crate::world::{GRID, RecipeDef, SPACING, World, grid_to_world, read_xml, world_to_grid};
-use anyhow::{Context, Result};
+use crate::world::{RecipeDef, SPACING, World, read_xml};
+use anyhow::Result;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -156,7 +156,7 @@ pub fn yard_grid(at: [f32; 2]) -> Grid {
 pub fn unfit(world: &World, heights: &[u8], i: usize) -> Vec<bool> {
     let ind = &world.industries[i];
     let ty = &world.industry_types[ind.ty];
-    let flat = |p: [f32; 2]| World::facing_over(heights, p)[2];
+    let flat = |p: [f32; 2]| world.facing_over(heights, p)[2];
     let fit = |k: usize, p: [f32; 2]| {
         if ty.coastal {
             world.height_at(p) <= 576.0
@@ -223,7 +223,7 @@ pub fn lay_yard(world: &mut World, i: usize, taken: &mut [bool]) {
 /// Scenario industry types, in RRT_Industries.xml order or that of the original's table (`exact`).
 /// A field the scenario gives replaces the general one, its `<Production>` as a whole.
 pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<IndustryType>> {
-    let global = read_xml(&crate::files::file(install, "Assets/XML/RRT_Industries.xml"))?;
+    let common = crate::lists::tree(install, "RRT_Industries.xml")?;
     let scen = read_xml(scenario)?;
     let wanted: Vec<String> = scen
         .tree
@@ -232,7 +232,7 @@ pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<In
         .unwrap_or_default();
     let own: Vec<_> = scen.tree.child("Industries").map(|l| l.named("RRTIndustry").collect()).unwrap_or_default();
     let mut found = Vec::new();
-    global.tree.descendants("RRTIndustry", &mut found);
+    common.descendants("RRTIndustry", &mut found);
     let mut out = Vec::new();
     for t in found {
         let Some(name) = t.value("szName") else { continue };
@@ -261,7 +261,10 @@ pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<In
         if let Some(l) = own.and_then(|o| o.child("Locations")) {
             for p in l.named("Location") {
                 let num = |k: &str| p.number::<f32>(k).ok().flatten().unwrap_or(0.0);
-                let at = smr_map::city_world_xy_single([num("StartX") as i32, num("StartY") as i32], crate::world::SPACING)?;
+                // (the editor has written some that are nowhere)
+                let Ok(at) = smr_map::city_world_xy_single([num("StartX") as i32, num("StartY") as i32], crate::world::SPACING) else {
+                    continue;
+                };
                 let city = p.value("InCity").unwrap_or_default().to_string();
                 locations.push((at, num("Rotation"), num("Size") as u32, city));
             }
@@ -297,9 +300,11 @@ pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<In
         });
     }
     if exact {
-        // the table holds every type, those the scenario leaves out are taken off again
+        // the table holds every type, those the scenario leaves out are taken off again; its order goes
+        // by how many there are, and saved games know a type by its place
+        let table = crate::lists::without_mods(install, "RRT_Industries.xml")?;
         let mut all = Vec::new();
-        global.tree.descendants("RRTIndustry", &mut all);
+        table.descendants("RRTIndustry", &mut all);
         let mut names: Vec<&str> = all.iter().filter_map(|t| t.value("szName")).collect();
         // Patch 1.1 strikes the fort off, which no scenario has. It is counted all the same: a seed
         // gives one map and a type has one number, which saved games hold, on every copy of the game.
@@ -330,25 +335,25 @@ fn clashes(a: &IndustryType, b: &IndustryType) -> bool {
 
 /// Sample distance (in samples) to the shoreline for land; water samples count as 0.
 pub(crate) fn shore_distance(world: &World, exact: bool) -> Vec<u32> {
-    let mut d = vec![u32::MAX; GRID * GRID];
+    let mut d = vec![u32::MAX; world.grid * world.grid];
     let mut queue = std::collections::VecDeque::new();
     let wet = |c, r| if exact { world.flooded(c, r) } else { world.is_wet(c, r) };
-    for r in 0..GRID {
-        for c in 0..GRID {
+    for r in 0..world.grid {
+        for c in 0..world.grid {
             if wet(c, r) {
-                d[World::index(c, r)] = 0;
+                d[world.index(c, r)] = 0;
                 queue.push_back((c, r));
             }
         }
     }
     while let Some((c, r)) = queue.pop_front() {
-        let here = d[World::index(c, r)];
+        let here = d[world.index(c, r)];
         for (dc, dr) in [(-1i64, -1i64), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
             let (nc, nr) = (c as i64 + dc, r as i64 + dr);
-            if nc < 0 || nr < 0 || nc >= GRID as i64 || nr >= GRID as i64 {
+            if nc < 0 || nr < 0 || nc >= world.grid as i64 || nr >= world.grid as i64 {
                 continue;
             }
-            let k = World::index(nc as usize, nr as usize);
+            let k = world.index(nc as usize, nr as usize);
             if d[k] == u32::MAX {
                 d[k] = here + 1;
                 queue.push_back((nc as usize, nr as usize));
@@ -361,9 +366,9 @@ pub(crate) fn shore_distance(world: &World, exact: bool) -> Vec<u32> {
 /// Whether 1.0 has a place over the `sea`: it goes by the plane through three samples around it, each
 /// the higher of ground and water, so one dry one is enough.
 fn first_dry(world: &World, p: [f32; 2], sea: f32) -> bool {
-    let g = world_to_grid(p);
+    let g = world.to_grid(p);
     let ([c, r], [fx, fy]) = (g.map(|x| x as usize), g.map(f32::fract));
-    let z = |c: usize, r: usize| world.heights[World::index(c, r)].max(world.water_level(c, r));
+    let z = |c: usize, r: usize| world.heights[world.index(c, r)].max(world.water_level(c, r));
     let (near, far) = (z(c, r), z(c + 1, r + 1));
     let h = if fx >= fy {
         let side = z(c + 1, r);
@@ -381,7 +386,7 @@ fn first_dry(world: &World, p: [f32; 2], sea: f32) -> bool {
 /// the playable area. Returns whether it did; `at` (that point) and `yaw` (the middle of the open side,
 /// clockwise) are written at the first wet step of every ray, as the game does.
 fn find_coast(world: &World, from: [f32; 2], rng: &mut Lcg, at: &mut Option<[f32; 2]>, yaw: &mut f32) -> bool {
-    let half = crate::world::MAP_HALF;
+    let half = world.map_half();
     let inside = |p: [f32; 2]| p[0] > -half && p[0] < half && p[1] > -half && p[1] < half;
     let sea = world.water_level(0, 0);
     let dry = |p: [f32; 2]| if world.layout.apart { world.surface_at(p).0 > sea } else { first_dry(world, p, sea) };
@@ -440,11 +445,22 @@ fn draw_name(rng: &mut Lcg, t: &IndustryType) -> u32 {
 /// The places given by the scenario, only the names random.
 fn place_fixed(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Industry> {
     let mut out = Vec::new();
+    // the scenario's places lie further apart on a larger map
+    let k = world.spread();
     for (ti, t) in types.iter().enumerate() {
         for (at, turn, level, city) in &t.locations {
             let city = crate::world::city_tagged(&world.cities, city);
             let called = draw_name(rng, t);
-            out.push(Industry { ty: ti, pos: *at, yaw: -turn.to_radians(), level: *level, city, site: Vec::new(), lot: None, called });
+            out.push(Industry {
+                ty: ti,
+                pos: at.map(|v| v * k),
+                yaw: -turn.to_radians(),
+                level: *level,
+                city,
+                site: Vec::new(),
+                lot: None,
+                called,
+            });
         }
     }
     out
@@ -469,12 +485,14 @@ pub fn place(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Indust
     }
     let mut out: Vec<Industry> = Vec::new();
     let n_cities = world.cities.len();
+    // a map stretched by `bigmap` gets more of them (ours)
+    let richness = crate::bigmap::richness(world.layout.size);
     // phase 1: city industries, each type three times
     let mut used = vec![false; n_cities];
     // shuffled on from industry to industry, never put back in order
     let mut order: Vec<usize> = (0..n_cities).collect();
     for (ti, t) in types.iter().enumerate().filter(|(_, t)| t.in_city) {
-        for _ in 0..3 {
+        for _ in 0..(3.0 * richness).round() as usize {
             if n_cities == 0 {
                 break;
             }
@@ -508,17 +526,17 @@ pub fn place(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Indust
     // phase 2: rural industries near a consumer
     let shore = shore_distance(world, exact);
     let near_shore = |p: [f32; 2]| {
-        let g = world_to_grid(p).map(|v| if exact { v } else { v.round() }.clamp(0.0, (GRID - 1) as f32) as usize);
-        (750.0 / 64.0) >= shore[World::index(g[0], g[1])] as f32
+        let g = world.to_grid(p).map(|v| if exact { v } else { v.round() }.clamp(0.0, (world.grid - 1) as f32) as usize);
+        (750.0 / 64.0) >= shore[world.index(g[0], g[1])] as f32
     };
-    let w = (0.9f32 * 0.7 * 600.0 * 64.0) as u32;
-    let half = (GRID - 1) as f32 * crate::world::SPACING / 2.0;
+    let w = (0.9f32 * 0.7 * (world.grid - 1) as f32 * 64.0) as u32;
+    let half = (world.grid - 1) as f32 * crate::world::SPACING / 2.0;
     // within `reach` of a city, counted from about its edge
     let beside = |c: &crate::world::City, p: [f32; 2], reach: f32| {
         let up = world.height_at(c.pos) - world.height_at(p);
         dist(c.pos, p).powi(2) + up * up - (100.0 * c.level as f32 + 300.0).powi(2) < reach * reach
     };
-    for pass in 0..4 {
+    for pass in 0..(4.0 * richness).round() as usize {
         for (ti, t) in types.iter().enumerate().filter(|(_, t)| !t.in_city) {
             // the game makes one just to look at its type, then the real one (the things on its lot first, then its name)
             let create = |rng: &mut Lcg, level: u32| {
@@ -660,29 +678,32 @@ pub fn apply_stamps(
     rng: &mut Lcg,
 ) -> Result<()> {
     let base = world.source.clone();
-    let last = GRID as i64 - 1;
+    let last = world.grid as i64 - 1;
     for ind in industries {
         let Some(name) = types[ind.ty].stamp.as_deref() else { continue };
         let Some(raw) = read(name) else { continue };
-        let stamp = smr_map::decode_stamp(&raw).with_context(|| format!("stamp {name}"))?;
-        let n = stamp.width as usize;
-        let plane = |p: usize, row: usize, col: usize| -> [u8; 3] {
-            let px = &stamp.planes[p].pixels;
-            let k = (row * n + col) * 3;
-            [px[k], px[k + 1], px[k + 2]]
+        // five squares under one another
+        let Some(stamp) = crate::tga::decode(&raw).filter(|s| s.width > 0 && s.height >= 5 * s.width) else {
+            eprintln!("stamp {name}: not one");
+            continue;
         };
-        let g = world_to_grid(ind.pos).map(|v| v.round_ties_even() as i64);
+        let (n, pixels) = (stamp.width, stamp.pixels.as_chunks::<4>().0);
+        let plane = |p: usize, row: usize, col: usize| -> [u8; 3] {
+            let [r, g, b, _] = pixels[(p * n + row) * n + col];
+            [r, g, b]
+        };
+        let g = world.to_grid(ind.pos).map(|v| v.round_ties_even() as i64);
         if g.iter().any(|v| !(0..=last).contains(v)) {
             continue;
         }
-        let centre = base[World::index(g[0] as usize, g[1] as usize)] as f32;
+        let centre = base[world.index(g[0] as usize, g[1] as usize)] as f32;
         let half = n as i64 / 2;
         let (s, c) = quick_atan2(ind.yaw.sin(), ind.yaw.cos()).sin_cos();
         let size = n as f32;
         let pixel = |v: f32| ((v * size) as i64).clamp(0, n as i64 - 1) as usize;
         for col in (g[0] - half).max(0)..(g[0] + half).min(last + 1) {
             for row in (g[1] - half).max(0)..(g[1] + half).min(last + 1) {
-                let p = grid_to_world([col as f32, row as f32]);
+                let p = world.grid_to_world([col as f32, row as f32]);
                 let (dx, dy) = (p[0] - ind.pos[0], p[1] - ind.pos[1]);
                 let (u, v) = ((dx * c + dy * s) / (size * 64.0), (dy * c - dx * s) / (size * 64.0));
                 let (scol, srow) = (pixel(u + 0.5), pixel(0.5 - v));
@@ -692,7 +713,7 @@ pub fn apply_stamps(
                     let wet = around(col).iter().flat_map(|&a| around(row).map(|b| (a, b))).filter(|&(a, b)| world.is_wet(a, b)).count();
                     weight *= 1.0 - wet as f32 / 9.0;
                 }
-                let i = World::index(col as usize, row as usize);
+                let i = world.index(col as usize, row as usize);
                 let h = plane(0, srow, scol)[0] as f32;
                 let now = world.source[i] as f32;
                 world.source[i] = ((centre - 48.0 + h) * weight + (1.0 - weight) * now).round_ties_even().clamp(0.0, 255.0) as u8;
@@ -724,7 +745,7 @@ pub fn setup(world: &mut World, install: &Path) -> Result<()> {
     let assets = crate::assets::Assets::open(install)?;
     let mut types = types;
     for t in &mut types {
-        let nif = assets.read(&t.kfm).ok().and_then(|b| crate::assets::kfm_model(&b));
+        let nif = assets.kfm_nif(&t.kfm);
         if let Some(m) = nif.and_then(|n| crate::model::Model::load(&assets, &n).ok()) {
             let d: f32 = (0..3).map(|k| (m.max[k] - m.min[k]).powi(2)).sum();
             t.half_diag = d.sqrt() * 0.5 * t.own_scale;
@@ -768,7 +789,7 @@ fn paint_roads(world: &mut World) {
         };
         let from = world.cities[city].pos;
         // (passengers and mail go everywhere)
-        for good in p.recipes.iter().filter_map(|r| r.input).filter(|&g| g > 1) {
+        for good in p.recipes.iter().filter_map(|r| r.input).filter(|&g| world.goods[g].class > 1) {
             let makers = all.iter().filter(|q| !q.in_city && q.makes(good)).filter_map(|q| match q.owner {
                 Owner::Industry(i) => Some(world.industries[i].at()),
                 Owner::City(_) => None,
@@ -778,17 +799,21 @@ fn paint_roads(world: &mut World) {
         }
     }
     for (a, b) in roads {
-        let [[sx, sy], [tx, ty]] = [a, b].map(|p| world_to_grid(p).map(|v| v.round_ties_even() as i64));
+        let [[sx, sy], [tx, ty]] = [a, b].map(|p| world.to_grid(p).map(|v| v.round_ties_even() as i64));
         let (dx, dy) = (((tx - sx) << 16) + 1, ((ty - sy) << 16) + 1);
         // a step along the longer way, and what goes with it along the other, in 1/65536
         let along = dx.abs() > dy.abs();
         let (long, short) = if along { (dx, dy) } else { (dy, dx) };
+        // both at one sample: nowhere to go
+        if long >> 16 == 0 {
+            continue;
+        }
         let (step, slope) = (0x10000 * long.signum(), (short / (long >> 16)).abs() * short.signum());
         let (mut u, mut v, end) = if along { (sx << 16, sy << 16, tx) } else { (sy << 16, sx << 16, ty) };
         while u >> 16 != end {
             let cell = if along { [u >> 16, v >> 16] } else { [v >> 16, u >> 16] };
-            let [col, row] = cell.map(|v| v.clamp(0, GRID as i64 - 1) as usize);
-            let i = World::index(col, row);
+            let [col, row] = cell.map(|v| v.clamp(0, world.grid as i64 - 1) as usize);
+            let i = world.index(col, row);
             world.material[i] = crate::terrain_mat::MATERIALS[crate::terrain_mat::ROAD as usize].0;
             for plane in [&mut world.clutter_tree, &mut world.clutter_rock] {
                 if let Some(c) = plane.get_mut(i) {
@@ -907,7 +932,7 @@ mod tests {
         for map in ["UK", "US_Northwest", "France"] {
             let w = World::load_scenario(&install, map).unwrap();
             for i in w.industries.iter().filter(|i| w.industry_types[i.ty].coastal) {
-                assert!(i.pos.iter().all(|x| x.abs() < crate::world::MAP_HALF), "{map} {:?}", i.pos);
+                assert!(i.pos.iter().all(|x| x.abs() < w.map_half()), "{map} {:?}", i.pos);
                 assert!(w.surface_at(i.pos).0 <= w.water_level(0, 0), "{map} {:?}", i.pos);
                 found += 1;
             }
