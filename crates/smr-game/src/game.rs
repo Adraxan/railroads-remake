@@ -1,5 +1,6 @@
 //! Game state: world, network and the players' cash.
 
+use crate::draws::Draws;
 use crate::economy::{CAR_LOAD, Calendar, Market, goods_quote, receipt};
 use crate::landscape::Layout;
 use crate::network::{Network, NodeId, Quote, Serves, Target, wrap};
@@ -67,8 +68,8 @@ pub struct Game {
     /// Who makes what, as the rivals know it: what goes in and what comes out by a recipe,
     /// and the places that had it as the game began or was opened, or as the industry was built.
     pub(crate) makers: Vec<(Option<usize>, usize, Vec<usize>)>,
-    /// What the rivals know of the places.
-    pub(crate) known: crate::ai::Known,
+    /// What the rivals by the original's rules know of the places, and what the others do.
+    pub(crate) known: [crate::ai::Known; 2],
     /// How far apart two joined stations of a rival were when it first looked at the run between them: it goes
     /// by that as long as both stand, wherever a new platform has moved them since. Saves do not hold it, nor
     /// do those of the original.
@@ -101,6 +102,8 @@ pub struct Game {
     pub ticks: u64,
     /// The game's LCG state.
     pub rng: u32,
+    /// The generators of the news, the patents, the mayors and the rivals.
+    pub(crate) streams: Option<crate::draws::Streams>,
     /// The rival whose turn it is to think, and the tick of the turn before.
     pub ai_turn: usize,
     pub(crate) ai_last: u64,
@@ -212,6 +215,8 @@ struct SaveFile {
     industries: Vec<crate::industries::Industry>,
     ticks: u64,
     rng: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    streams: Option<crate::draws::Streams>,
     ai_turn: usize,
     #[serde(default)]
     ai_last: u64,
@@ -391,6 +396,7 @@ impl Game {
             traffic: Default::default(),
             ticks: 0,
             rng: 0x2D8A_5F31,
+            streams: None,
             ai_turn: 0,
             ai_last: 0,
             ai_prices: Vec::new(),
@@ -575,6 +581,7 @@ impl Game {
             industries: self.world.industries.clone(),
             ticks: self.ticks,
             rng: self.rng,
+            streams: self.streams.clone(),
             ai_turn: self.ai_turn,
             ai_last: self.ai_last,
             ai_prices: self.ai_prices.clone(),
@@ -698,6 +705,7 @@ impl Game {
         g.mend_news();
         g.year_seen = f.year_seen;
         (g.ticks, g.rng, g.ai_turn, g.ai_last) = (f.ticks, f.rng, f.ai_turn, f.ai_last);
+        g.streams = f.streams;
         g.ai_prices = f.ai_prices;
         (g.companies, g.month_seen) = (f.companies, f.month_seen);
         let months = g.calendar.year.saturating_sub(g.calendar.first_year()) * 12 + g.month_seen - 1;
@@ -1042,6 +1050,7 @@ impl Game {
                         // plus an AI's slush fund on cash
                         let earned = amount as i64;
                         let cash_gain = earned + self.players[self.actor].slush;
+                        crate::tally::gift(self.actor, cash_gain - earned);
                         if cash_gain != 0 {
                             self.waiting = false;
                         }
@@ -2072,7 +2081,7 @@ impl Game {
         let at = stops[leg];
         let here = self.station_producers(at);
         // (stops are told apart by their place on the route, not by the station; ours by the station)
-        let other = |k: &usize| if self.ours() { stops[*k] != at } else { *k != leg };
+        let other = |k: &usize| if self.ours_for(self.net.stations[at].owner) { stops[*k] != at } else { *k != leg };
         let there: Vec<usize> = (0..stops.len()).filter(other).flat_map(|k| self.station_producers(stops[k])).collect();
         let mut demand: Vec<(usize, f32, i32)> = Vec::new();
         let mut whole = 0;
@@ -2254,6 +2263,7 @@ impl Game {
     /// Advance the simulation by one SIM step (then).
     pub fn step(&mut self) {
         crate::ways::by_original(self.rules.old_ways == 1);
+        self.part_draws();
         // the companies' worth and the producers' multiplier are counted before the date moves
         let much = crate::economy::production_multiplier(self.calendar.year.saturating_sub(self.world.first_year)) * self.rules.production;
         if self.calendar.due() {
@@ -2270,7 +2280,7 @@ impl Game {
             self.auction_tick();
             let quiet = self.level().train_table || self.world.name == "Tutorial";
             if !quiet && !self.waiting {
-                self.mayor_tick();
+                self.drawing(Draws::Mayors, Self::mayor_tick);
             }
             self.patents_tick();
             self.new_month();
@@ -2282,7 +2292,7 @@ impl Game {
                 self.new_engines();
             }
             if !self.waiting {
-                self.ai_tick();
+                crate::tally::timed(|| self.ai_tick());
             }
             // world tick: producers (production & decay), trains, stations, market
             for p in 0..self.producers.len() {
