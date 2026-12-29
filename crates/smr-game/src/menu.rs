@@ -12,7 +12,7 @@ use crate::ui::{self, Face, Fill};
 use crate::updates;
 use smr_game::goals::Era;
 use smr_game::{maps, world};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct Setup {
     /// A folder of the game's scenarios, or a player's map (`maps::PREFIX`).
@@ -36,6 +36,7 @@ pub struct Setup {
 
 struct Entry {
     folder: String,
+    place: PathBuf,
     name: String,
     thumb: Option<Texture2D>,
     eras: Vec<Era>,
@@ -61,7 +62,7 @@ impl Entry {
         let text = |k: &str| tree.value(k).map(str::to_string).unwrap_or_default();
         let (subtitle, description) = (text("szSubtitle"), text("szDescription").trim().to_string());
         let currency = world::currency(&tree);
-        Some(Self { folder, name, thumb, eras, subtitle, description, currency })
+        Some(Self { folder, place: install.to_path_buf(), name, thumb, eras, subtitle, description, currency })
     }
 }
 
@@ -103,7 +104,7 @@ enum Combo {
 /// Scenario Setup (live screenshot of the original, 1920×1080; unscaled, centred): on brushed
 /// grey under a "Scenario Setup" plate, the scenario window (< name > with its years, the
 /// description below), the objectives window, the framed map, the dark controls bar (Start Year,
-/// End Year, Difficulty Level, Routing Difficulty Level, Number of AI Players, two Randomize
+/// End Year, Difficulty, Routing Difficulty Level, Number of AI Players, two Randomize
 /// boxes) and Ok / Cancel. Last choices are kept like the original's Settings.ini Last*.
 /// The eras chosen last are kept even with Cancel.
 /// `None` = Cancel (back to the main menu).
@@ -117,7 +118,6 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
     list.sort_by_cached_key(|e| order(install, &e.folder));
     // the maps made by players stand behind the game's own once they are opened
     let mut theirs = maps::all();
-    let levels = world::load_difficulties(install);
     let mut opts = crate::options::Options::load();
     if opts.last_scenario.starts_with(maps::PREFIX) && theirs.iter().any(|m| m.id == opts.last_scenario) {
         if let Some(at) = crate::mapsui::place(install, &opts.last_scenario).await {
@@ -129,7 +129,9 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         }
     }
     let mut pick = list.iter().position(|e| e.folder == opts.last_scenario).unwrap_or(0);
-    let mut difficulty = opts.last_difficulty.min(levels.len().saturating_sub(1));
+    let mut place = list[pick].place.clone();
+    let mut levels = world::load_difficulties(&place);
+    let mut chosen = opts.last_difficulty;
     let mut routing = opts.last_routing.min(1);
     let mut rivals = opts.last_ai.min(smr_game::players::MAX_RIVALS);
     let mut size = (opts.last_size as usize).min(2);
@@ -176,6 +178,12 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         reports::skin(tex, "scenariosetup/scenario_plate.tga", plate, [33.0, 0.0, 33.0, 0.0], Fill::Tile, WHITE);
         metal("Scenario Setup", plate.x + plate.w * 0.5, 17.0, 14.0, Face::Bold);
         let e = &list[pick];
+        // A player's map can have its own levels and engines.
+        if e.place != place {
+            place.clone_from(&e.place);
+            levels = world::load_difficulties(&place);
+        }
+        let mut difficulty = chosen.min(levels.len().saturating_sub(1));
         // a player's map is as large as it was made
         let own = e.folder.starts_with(maps::PREFIX);
         size = if own { 0 } else { size };
@@ -250,7 +258,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         for (label, x, y) in [
             ("Start Year", 76.0, 21.0),
             ("End Year", 76.0, 78.0),
-            ("Difficulty Level:", 281.0, 21.0),
+            ("Difficulty:", 281.0, 21.0),
             ("Routing Difficulty Level:", 281.0, 78.0),
             ("Map Size:", 524.0, 78.0),
             ("Number of AI Players:", 524.0, 21.0),
@@ -272,10 +280,10 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             (Combo::Ai, at(525.0, 579.0, 137.0, ui::COMBO), ais, rivals),
             (Combo::Size, at(525.0, 636.0, 137.0, ui::COMBO), sizes, size),
         ];
-        let live = |k: usize| !(train_table && matches!(combos[k].0, Combo::Start | Combo::End | Combo::Ai));
+        let live = |k: usize| !combos[k].2.is_empty() && !(train_table && matches!(combos[k].0, Combo::Start | Combo::End | Combo::Ai));
         let was_down = held.is_some_and(|k| down.holds(combos[k].1, combos[k].2.len(), mouse));
         let idle = if was_down { Vec2::NEG_ONE } else { mouse };
-        for (k, (_, r, items, sel)) in combos.iter().enumerate() {
+        for (k, (kind, r, items, sel)) in combos.iter().enumerate() {
             let how = if !live(k) {
                 ui::Combo::Off
             } else if held == Some(k) {
@@ -283,7 +291,14 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             } else {
                 DropList::SHUT.state(*r, idle)
             };
-            ui::combo(tex, *r, items.get(*sel).map_or("", String::as_str), how);
+            let plain = items.get(*sel).map_or("", String::as_str);
+            if *kind == Combo::Difficulty && how != ui::Combo::Open {
+                let width = r.w - 40.0;
+                let shown = crate::rulesui::short(plain, &rules, &rules_name, |s| ui::said(s, 14.0, Face::Bold) <= width);
+                ui::combo(tex, *r, &ui::dotted(&shown, width, 14.0, Face::Bold), how);
+            } else {
+                ui::combo(tex, *r, plain, how);
+            }
         }
         // the original's two stand in the middle of the panel, as wide as the longer one
         let wide =
@@ -301,9 +316,8 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         let more = at(2.0, 674.0, 110.0, 19.0);
         ui::button(more, "Player Maps...", idle);
         // what the game goes by (ours)
-        let change = at(118.0, 674.0, 110.0, 19.0);
-        ui::button(change, "Game Rules...", idle);
-        ui::bright(&rules_name, change.x + change.w + 10.0, change.y + 14.0);
+        let change = at(282.0 + 162.0 - 84.0, 556.0, 84.0, 19.0);
+        ui::button(change, "Customize...", idle);
         let cancel = Rect { h: 19.0, ..ui::push_before(ox + 1032.0, oy + 674.0, "Cancel") };
         let ok = Rect { h: 19.0, ..ui::push_before(cancel.x - 7.0, cancel.y, "Ok") };
         for (b, l) in [(prev, "<"), (next, ">"), (ok, "Ok"), (cancel, "Cancel")] {
@@ -341,7 +355,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             match combos[k].0 {
                 Combo::Start => first = i,
                 Combo::End => last = i,
-                Combo::Difficulty => difficulty = i,
+                Combo::Difficulty => (chosen, difficulty) = (i, i),
                 Combo::Routing => routing = i,
                 Combo::Ai => rivals = i,
                 Combo::Size => size = i,
@@ -394,13 +408,10 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 continue;
             }
             if clicked(change) || rules_shot && frame == 5 {
-                // a player's map may bring engines of its own
-                let place = if own { crate::mapsui::place(install, &list[pick].folder).await } else { None };
-                let place = place.as_deref().unwrap_or(install);
-                let all = world::engines(place).unwrap_or_default();
-                if let Some(new) = crate::rulesui::choose(tex, place, &all, opts.metric, &rules, None).await {
-                    (rules_name, rules) = (crate::rulesui::name_of(&new), new);
+                if let Some(new) = crate::rulesui::choose(tex, &place, opts.metric, &levels, (difficulty, &rules), None).await {
+                    (chosen, rules) = new;
                 }
+                rules_name = crate::rulesui::name_of(&rules);
                 frame += 1;
                 next_frame().await;
                 continue;
