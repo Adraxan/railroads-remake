@@ -10,6 +10,8 @@ Windows   Run Railroads-RE.exe. It is not signed, so Windows blocks it the
 macOS     Move Railroads-RE.app to Applications and open it. The app is not
           signed, so macOS blocks it the first time: open System Settings >
           Privacy & Security and click "Open Anyway".
+Linux     Unpack the .tar.gz and run ./Railroads-RE (or
+          ./Railroads-RE-Extended). You need a 64-bit PC with X11 or Xwayland.
 
 The game finds your Steam, GOG or disc copy, or asks you for the folder.
 It never changes your original files.
