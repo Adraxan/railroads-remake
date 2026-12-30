@@ -354,6 +354,7 @@ pub fn hold_pointer() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 thread_local!(static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 /// Actual drawable dimensions, including Retina backing pixels.
@@ -412,16 +413,29 @@ pub fn applied_ui_scale() -> f32 {
 }
 
 /// Apply settings each frame so resizes and display changes update layout.
-pub fn fill(full: bool, window: (u32, u32), percent: u16) {
+pub fn fill(opts: &crate::options::Options) {
     if crate::headless::on() {
         return;
     }
-    window::set_ui_scale(if crate::monkey::on() { 1.0 } else { ui_scale(percent) });
+    let monkey = crate::monkey::on();
+    window::set_ui_scale(if monkey { 1.0 } else { ui_scale(opts.ui_scale) });
+    #[cfg(target_os = "macos")]
+    {
+        use window::MacosWindowMode;
+        thread_local!(static MODE: std::cell::Cell<MacosWindowMode> = const { std::cell::Cell::new(MacosWindowMode::Windowed) });
+        let mode = if monkey { MacosWindowMode::Windowed } else { opts.window_mode() };
+        if MODE.replace(mode) != mode {
+            window::set_macos_window_mode(mode);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let full = opts.full_screen && !monkey;
+    #[cfg(not(target_os = "macos"))]
     if FULL.replace(full) != full {
         window::set_fullscreen(full);
         // on Windows it would keep the size of the screen
         if cfg!(windows) && !full {
-            set_window_size(fitting(window, size()));
+            set_window_size(fitting(opts.window, size()));
         }
     }
 }

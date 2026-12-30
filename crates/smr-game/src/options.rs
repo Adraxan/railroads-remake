@@ -31,6 +31,8 @@ pub struct Options {
     /// How far the camera goes out: as in the original, twice as far, or until the whole map is seen.
     pub zoom_out: u8,
     pub full_screen: bool,
+    #[cfg(target_os = "macos")]
+    pub borderless: bool,
     pub ui_scale: u16,
     pub lighting: bool,
     pub daylight: usize,
@@ -109,6 +111,8 @@ impl Default for Options {
             key_scroll: 1.0 / 7.0,
             zoom_out: 0,
             full_screen: false,
+            #[cfg(target_os = "macos")]
+            borderless: false,
             ui_scale: 100,
             lighting: true,
             daylight: 0,
@@ -164,6 +168,16 @@ pub const AUTOSAVE_SECONDS: f64 = 60.0;
 pub const AUTOSAVES: usize = 5;
 
 impl Options {
+    #[cfg(target_os = "macos")]
+    pub fn window_mode(&self) -> macroquad::miniquad::window::MacosWindowMode {
+        use macroquad::miniquad::window::MacosWindowMode::*;
+        match (self.full_screen, self.borderless) {
+            (false, _) => Windowed,
+            (true, false) => Fullscreen,
+            (true, true) => Borderless,
+        }
+    }
+
     fn path() -> std::path::PathBuf {
         crate::save_dir().join("options.json")
     }
@@ -421,6 +435,18 @@ const SECTIONS: [Section; 9] = [
     (
         "Graphics",
         &[
+            #[cfg(target_os = "macos")]
+            Row::Choice(
+                "Display Mode",
+                "Fullscreen uses a macOS Space. Borderless Fullscreen fills the panel, including the area beside the camera.",
+                |_| names(&["Windowed", "Fullscreen", "Borderless Fullscreen"]),
+                |o| o.window_mode() as usize,
+                |o, k| {
+                    o.full_screen = k != 0;
+                    o.borderless = k == 2;
+                },
+            ),
+            #[cfg(not(target_os = "macos"))]
             Row::Check(
                 "Full Screen",
                 "If selected, the game will run in full-screen mode.  Changes to this setting will take place immediately.",
@@ -754,8 +780,12 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
             if i == 8 {
                 return list(50.0, 26.0, wide);
             }
-            // two columns alike: a check box over three lists
+            // Display Mode replaces the Full Screen checkbox on the Mac.
             let (x, y) = (if i < 4 { 50.0 } else { 100.0 + wide }, 100.0 + 2.0 * LINE + 20.0);
+            #[cfg(target_os = "macos")]
+            if i == 0 {
+                return list(x, y - LINE, wide);
+            }
             match i % 4 {
                 // (ours, under the first column)
                 _ if i == 10 => check(50.0, y + BOX + 20.0 + 3.0 * step, wide),
@@ -1366,6 +1396,22 @@ mod tests {
         o.lighting = false;
         o.intensity = 0.75;
         assert!(Options::read(&serde_json::to_vec(&o).unwrap()).unwrap() == o);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_fullscreen_defaults_to_native_and_round_trips() {
+        use macroquad::miniquad::window::MacosWindowMode::*;
+        let mut o = Options::read(br#"{"full_screen":true}"#).unwrap();
+        assert_eq!(o.window_mode(), Fullscreen);
+        assert_eq!(Options::default().window_mode(), Windowed);
+        let Row::Choice(_, _, _, current, select) = SECTIONS[2].1[0] else { panic!() };
+        for (k, expected) in [Windowed, Fullscreen, Borderless].into_iter().enumerate() {
+            select(&mut o, k);
+            let saved = Options::read(&serde_json::to_vec(&o).unwrap()).unwrap();
+            assert_eq!(saved.window_mode(), expected);
+            assert_eq!(current(&saved), k);
+        }
     }
 
     #[test]

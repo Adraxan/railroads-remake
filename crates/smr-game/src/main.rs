@@ -2128,7 +2128,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             opts.mute = !opts.mute;
             opts.save();
         }
-        screen::fill(opts.full_screen && !monkey::on(), opts.window, opts.ui_scale);
+        screen::fill(&opts);
         // what the options say of the graphics shows at once (the original wants a new game for
         // the shaders and shadows)
         smr_game::scene3d::set_texture_quality(opts.textures);
