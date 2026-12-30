@@ -107,7 +107,7 @@ impl Default for Options {
             key_scroll: 1.0 / 7.0,
             zoom_out: 0,
             full_screen: false,
-            ui_scale: 0,
+            ui_scale: 100,
             lighting: true,
             daylight: 0,
             weather: 0,
@@ -184,6 +184,9 @@ impl Options {
     /// What a file from before the original's defaults has at ours becomes the original's.
     fn read(bytes: &[u8]) -> Option<Self> {
         let mut o: Self = serde_json::from_slice(bytes).ok()?;
+        if !screen::SCALES.contains(&o.ui_scale) {
+            o.ui_scale = 100;
+        }
         if o.defaults == 0 {
             let new = Self::default();
             for (v, ours, now) in [
@@ -491,8 +494,16 @@ const SECTIONS: [Section; 9] = [
             ),
             Row::Choice(
                 "Interface Scale",
-                "Auto adapts to the window. Larger sizes are limited to keep menus on screen.",
-                |_| screen::SCALES.map(|s| if s == 0 { "Auto".into() } else { format!("{s}%") }).to_vec(),
+                "100% keeps the original size. Optimized fits menus and the HUD to the window.",
+                |_| {
+                    screen::SCALES
+                        .map(|s| match s {
+                            0 => "Optimized".into(),
+                            100 => "100% (Default)".into(),
+                            _ => format!("{s}%"),
+                        })
+                        .to_vec()
+                },
                 |o| screen::SCALES.iter().position(|&s| s == o.ui_scale).unwrap_or(0),
                 |o, k| o.ui_scale = screen::SCALES[k],
             ),
@@ -1328,7 +1339,7 @@ mod tests {
     #[test]
     fn display_and_atmosphere_round_trip() {
         let mut o = Options::read(b"{}").unwrap();
-        assert_eq!((o.ui_scale, o.weather, o.daylight), (0, 0, 0));
+        assert_eq!((o.ui_scale, o.weather, o.daylight), (100, 0, 0));
         o.anisotropy = 8;
         o.mirror_quality = 2;
         o.fxaa = true;
@@ -1343,6 +1354,21 @@ mod tests {
         o.lighting = false;
         o.intensity = 0.75;
         assert!(Options::read(&serde_json::to_vec(&o).unwrap()).unwrap() == o);
+    }
+
+    #[test]
+    fn scaling_is_opt_in_and_preserves_saved_choices() {
+        assert_eq!(Options::default().ui_scale, 100);
+        for json in [r#"{"defaults":1,"full_screen":true}"#, r#"{"ui_scale":999}"#] {
+            assert_eq!(Options::read(json.as_bytes()).unwrap().ui_scale, 100);
+        }
+        // An explicit zero was previously called Auto.
+        for percent in screen::SCALES {
+            let json = format!(r#"{{"ui_scale":{percent}}}"#);
+            let opts = Options::read(json.as_bytes()).unwrap();
+            assert_eq!(opts.ui_scale, percent);
+            assert_eq!(Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().ui_scale, percent);
+        }
     }
 
     #[test]

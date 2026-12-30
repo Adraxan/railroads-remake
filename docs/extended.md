@@ -21,8 +21,10 @@ Turn it off to return to the previous window. On a Mac, window sizes are in poin
 fullscreen readout is in pixels.
 
 **Interface Scale** changes the menus and HUD while keeping the world at full resolution.
-Auto aims for a layout about 1280 units wide on large displays. The current percentage shows
-what fits after leaving enough room for the game's fixed dialogs. **Water Reflections** needs
+The default **100%** keeps the original interface size at every resolution. Choose **Optimized**
+to adapt automatically as the window changes, or pick a percentage. Options saved with **Auto**
+use **Optimized**. Scales other than 100% are limited to fit the dialogs. **Current scale** shows
+the applied percentage. **Water Reflections** needs
 Medium or High shader quality.
 
 In **Options → Atmosphere**, choose noon, dawn, sunset, night or a 3, 10 or 30 minute day.
