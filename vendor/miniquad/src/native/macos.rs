@@ -31,6 +31,7 @@ pub struct MacosDisplay {
     fullscreen: bool,
     transitioning: bool,
     pending_mode: Option<MacosWindowMode>,
+    pending_size: Option<(u32, u32)>,
     hidden: bool,
     windowed: Option<(NSRect, u64, u64)>,
     occluded: bool,
@@ -95,15 +96,22 @@ impl MacosDisplay {
             }
         }
     }
-    fn set_window_size(&mut self, new_width: u32, new_height: u32) {
-        let mut frame: NSRect = unsafe { msg_send![self.window, frame] };
-        frame.origin.y += frame.size.height;
-        frame.origin.y -= new_height as f64;
-        frame.size = NSSize {
-            width: new_width as f64,
-            height: new_height as f64,
-        };
-        let () = unsafe { msg_send![self.window, setFrame:frame display:true animate:true] };
+    fn apply_window_size(&mut self) {
+        if self.transitioning || self.fullscreen || self.windowed.is_some() {
+            return;
+        }
+        let Some((width, height)) = self.pending_size.take() else { return };
+        // Requested sizes describe the content. Let AppKit account for the
+        // current title bar and keep the top left corner in place.
+        unsafe {
+            let mut frame: NSRect = msg_send![self.window, frame];
+            let mut content: NSRect = msg_send![self.window, contentRectForFrameRect:frame];
+            content.size = NSSize { width: width as f64, height: height as f64 };
+            let resized: NSRect = msg_send![self.window, frameRectForContentRect:content];
+            frame.origin.y += frame.size.height - resized.size.height;
+            frame.size = resized.size;
+            let () = msg_send![self.window, setFrame:frame display:YES animate:YES];
+        }
     }
     // AppKit owns the frame during a Space transition. Keep only the latest
     // request (including Cancel) until the delegate reports completion.
@@ -314,7 +322,7 @@ impl MacosDisplay {
             SetWindowSize {
                 new_width,
                 new_height,
-            } => self.set_window_size(new_width as _, new_height as _),
+            } => self.pending_size = Some((new_width, new_height)),
             SetFullscreen(full) => self.pending_mode = Some(if full {
                 MacosWindowMode::Fullscreen
             } else {
@@ -1414,6 +1422,7 @@ where
         fullscreen: false,
         transitioning: false,
         pending_mode: None,
+        pending_size: None,
         hidden: conf.hidden,
         windowed: None,
         occluded: false,
@@ -1598,6 +1607,7 @@ where
             display.process_request(request);
         }
         display.apply_window_mode();
+        display.apply_window_size();
 
         {
             let d = native_display().lock().unwrap();

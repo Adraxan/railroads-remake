@@ -118,8 +118,7 @@ pub fn set_window_size((w, h): (u32, u32)) {
     if crate::headless::on() {
         return;
     }
-    // a Mac counts the title in
-    window::set_window_size(w, h + if cfg!(target_os = "macos") { 28 } else { 0 });
+    window::set_window_size(w, h);
 }
 
 /// The window with an inside that big, even beyond the edges of the screen, where Windows would stop it:
