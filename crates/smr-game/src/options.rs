@@ -233,7 +233,9 @@ impl Options {
 
     /// Back to `was`, the window with it.
     pub fn restore(&mut self, was: Self) {
-        if !was.full_screen && !self.full_screen && was.window != self.window {
+        // The Mac queues the original size until it leaves fullscreen, even
+        // when a resolution preview and a mode change are cancelled together.
+        if was.window != self.window && (cfg!(target_os = "macos") || (!was.full_screen && !self.full_screen)) {
             screen::set_window_size(was.window);
         }
         *self = was;
