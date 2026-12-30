@@ -285,7 +285,14 @@ pub fn pointer() -> Option<([f32; 2], [f32; 2])> {
         Some(([at.x as f32, h as f32 - at.y as f32], [w as f32, h as f32]))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
-    Some((macroquad::input::mouse_position().into(), [window::screen_size().0, window::screen_size().1]))
+    Some((pointer_pixels(macroquad::input::mouse_position(), window::dpi_scale()), window::screen_size().into()))
+}
+
+// Macroquad returns layout coordinates. Match the framebuffer's one-pixel edge,
+// rounding away any error from dividing by a fractional scale and back.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn pointer_pixels((x, y): (f32, f32), scale: f32) -> [f32; 2] {
+    [x, y].map(|v| (v * scale).round())
 }
 
 /// The edges of the window the pointer is at or past, right and down: -1, 0 or 1 each
@@ -461,6 +468,15 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::fitting;
+
+    #[test]
+    fn scaled_pointer_preserves_the_last_pixel_for_edge_scrolling() {
+        for scale in [0.75, 1.0, 1.25, 2.0, 2.7, 3.0] {
+            for [x, y] in [[0.0, 0.0], [1.0, 1.0], [1918.0, 1078.0], [1919.0, 1079.0]] {
+                assert_eq!(super::pointer_pixels((x / scale, y / scale), scale), [x, y]);
+            }
+        }
+    }
 
     #[test]
     fn drivers_tell_their_version_last() {
