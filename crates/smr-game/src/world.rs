@@ -524,6 +524,23 @@ impl World {
         self.half() * SPACING * 0.7
     }
 
+    /// Only the unused margin fades. Finish before the outermost terrain samples.
+    pub(crate) fn haze_bounds(&self) -> [f32; 2] {
+        let edge = self.half() * SPACING;
+        [edge * 0.80, edge * 0.99]
+    }
+
+    /// Match the terrain shader's smoothstep along both axes, including corners.
+    pub(crate) fn scenery_visibility(&self, pos: [f32; 2]) -> f32 {
+        let [start, end] = self.haze_bounds();
+        pos.into_iter()
+            .map(|v| {
+                let t = ((v.abs() - start) / (end - start)).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            })
+            .product()
+    }
+
     /// Which of [`Self::ages`] a year is in; after them all the last one goes on.
     pub fn age(&self, year: u32) -> usize {
         self.ages.iter().position(|a| year <= a.stop).unwrap_or(self.ages.len().saturating_sub(1))
@@ -576,6 +593,17 @@ impl World {
         let cities_file = files.cities.as_ref().ok_or_else(|| anyhow::anyhow!("{folder}: no cities"))?;
         let cities_xml = read_xml(cities_file)?;
         let city_types = crate::cities::types(install, cities_file)?;
+        let region = if layout.regional
+            && layout.manhattan
+            && !layout.land
+            && !layout.cities
+            && grid == GRID
+            && crate::files::map(install).is_none()
+        {
+            crate::geography::region(folder)
+        } else {
+            None
+        };
         let mut cities = Vec::new();
         for node in cities_xml.tree.named("City") {
             let Some(tag) = node.value("szName") else {
@@ -584,7 +612,21 @@ impl World {
             let (Some(x), Some(y)) = (node.number::<i32>("StartX")?, node.number::<i32>("StartY")?) else {
                 continue;
             };
-            let Ok(pos) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
+            let Ok(mut pos) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
+            if let Some(grid) = region.and_then(|r| r.site(tag, [x, y])) {
+                pos = crate::geography::position(grid);
+            } else if !layout.regional
+                && layout.manhattan
+                && !layout.land
+                && !layout.cities
+                && folder.eq_ignore_ascii_case("US_East")
+                && grid == GRID
+                && tag == "TAG_US_NORTHEAST_NAME_NEW_YORK"
+                && [x, y] == [299, 45]
+            {
+                // Saves between the Manhattan correction and the regional audit.
+                pos = crate::geography::position([448, 156]);
+            }
             // (a kind that is not listed counts as the smallest)
             let level = node.value("Type").and_then(|k| city_types.iter().find(|t| t.name.eq_ignore_ascii_case(k))).map_or(0, |t| t.size);
             cities.push(City {
@@ -674,6 +716,11 @@ impl World {
         }
         let listed = world.cities.len();
         if layout.size > 0 {
+            let region = region.filter(|r| r.has_regional_towns());
+            let mut towns = crate::cities::Lcg(layout.seed ^ 0xB166);
+            if let Some(r) = region {
+                r.populate(&mut world, &mut towns);
+            }
             let grid = crate::bigmap::grid_of(layout.size);
             crate::bigmap::stretch(&mut world, grid);
             world.rebuild_heights()?;
@@ -681,7 +728,9 @@ impl World {
             for c in &mut world.cities {
                 c.pos = [c.pos[0] * k, c.pos[1] * k];
             }
-            crate::bigmap::add_cities(&mut world, install, &mut crate::cities::Lcg(layout.seed ^ 0xB166));
+            if region.is_none() {
+                crate::bigmap::add_cities(&mut world, install, &mut towns);
+            }
         }
         if layout.cities {
             crate::landscape::randomize_cities(&mut world, &mut rng);

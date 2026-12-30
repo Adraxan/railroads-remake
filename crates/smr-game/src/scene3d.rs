@@ -198,7 +198,7 @@ uniform mat4 Projection;
 void main() {
     gl_Position = Projection * vec4(position, 1.0);
     wpos = position;
-    // grid sample centre: col = x/64 + 300, row = 300 - y/64; the edge is drawn further out
+    // grid sample centre: col = x/64 + 300, row = 300 - y/64
     vec2 at = vec2(position.x / 64.0 + 300.5, 300.5 - position.y / 64.0);
     map_uv = clamp(at, 0.5, 601.0 - 0.5) / 601.0;
     wa = color0 / 255.0;
@@ -333,7 +333,7 @@ void main() {
     float part = pow(depth, 0.2);
     c = mix(c, mix(shallow * shallow, deep * deep, part), min(part, 5.0 * depth));
     // the original ends the terrain shader with sqrt() (gamma)
-    frag = vec4(sqrt(c), 1.0);
+    frag = vec4(landscape(sqrt(c), wpos.xy), 1.0);
 }
 "#;
 
@@ -380,7 +380,7 @@ void main() {
     if (plain > 0.5) {
         // `TerrainWaterShaderPSLow`, its two layers lying together, over the ground
         vec4 t = texture2D(Plain, uv);
-        frag = vec4((t.rgb + t.a * t.a) * 0.7, 0.7);
+        frag = vec4(landscape(t.rgb + t.a * t.a, wpos.xy) * 0.7, 0.7);
         return;
     }
     vec3 n = mix(texture2D(N0, uv), texture2D(N1, uv), frame).rgb * 2.0 - 1.0;
@@ -409,7 +409,7 @@ void main() {
     air = mix(air, lin(by.rgb), 0.9 * by.a);
     vec3 bed = lin(texture2D(Bed, seen.xy / seen.w * 0.5 + 0.5 + shift).rgb);
     vec3 c = mix(bed, air, k) + min(sky.a, 15.0 * depth) * vec3(0.992, 0.814, 0.46);
-    frag = vec4(sqrt(clamp(c * s, 0.0, 1.0)), 1.0);
+    frag = vec4(landscape(sqrt(clamp(c * s, 0.0, 1.0)), wpos.xy), 1.0);
 }
 "#;
 
@@ -699,6 +699,9 @@ fn solid() -> PipelineParams {
     PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, ..Default::default() }
 }
 
+/// The background beyond the terrain, also the final colour of the haze.
+pub const HAZE: Color = Color::from_rgba(176, 195, 198, 255);
+
 impl Terrain3d {
     pub fn new(world: &World, install: &Path, quality: u8) -> Result<Self> {
         let tex_dir = Folder::new(install, "Assets/Terrain/Textures");
@@ -708,7 +711,7 @@ impl Terrain3d {
         let bumps = quality > 1;
         let all: Vec<usize> = (0..tiles_per_side(world.grid).pow(2)).collect();
         let mut tiles = Vec::with_capacity(all.len());
-        for data in tile_meshes(world, &weights, &all, quality == 0, 1) {
+        for data in tile_meshes(world, &weights, &all, 1) {
             tiles.push(build_tile(data, &mut by_name, &tex_dir, bumps)?);
         }
 
@@ -721,7 +724,16 @@ impl Terrain3d {
             tint.extend(cube.chunks(side * 4).nth(r).map_or_else(|| vec![0; side * 4], <[u8]>::to_vec));
         }
         let tint = upload(world.grid + side, world.grid, &tint, false, false);
-        let level = format!("#define QUALITY {quality}\n");
+        let [start, end] = world.haze_bounds();
+        let level = format!(
+            "#define QUALITY {quality}\n
+            vec3 landscape(vec3 rgb, vec2 p) {{
+                vec2 f = smoothstep(vec2({start:.3}), vec2({end:.3}), abs(p));
+                return mix(rgb, vec3({:.8}, {:.8}, {:.8}), 1.0 - (1.0-f.x)*(1.0-f.y));
+            }}
+        ",
+            HAZE.r, HAZE.g, HAZE.b
+        );
         let shader = |main: &str| {
             [crate::light::FS_HEAD, &level, crate::light::GLSL_OCTA, crate::light::GLSL_LINEAR, crate::passes::GLSL_SHADOW, main].concat()
         };
@@ -753,7 +765,7 @@ impl Terrain3d {
     pub fn from_far(&mut self, world: &World) -> Result<()> {
         if self.far.is_empty() {
             let all: Vec<usize> = (0..self.tiles.len()).collect();
-            for data in tile_meshes(world, &self.weights, &all, self.quality == 0, crate::far::STEP) {
+            for data in tile_meshes(world, &self.weights, &all, crate::far::STEP) {
                 self.far.push(build_tile(data, &mut self.by_name, &self.tex_dir, self.quality > 1)?);
             }
         }
@@ -776,12 +788,12 @@ impl Terrain3d {
         let (rows, cols) = (r0 / TILE..=((r1 - 1) / TILE).min(n - 1), c0 / TILE..=((c1 - 1) / TILE).min(n - 1));
         let changed: Vec<usize> = rows.flat_map(|tr| cols.clone().map(move |tc| tr * n + tc)).collect();
         if !self.far.is_empty() {
-            for (&t, data) in changed.iter().zip(tile_meshes(world, &self.weights, &changed, self.quality == 0, crate::far::STEP)) {
+            for (&t, data) in changed.iter().zip(tile_meshes(world, &self.weights, &changed, crate::far::STEP)) {
                 let new = build_tile(data, &mut self.by_name, &self.tex_dir, self.quality > 1)?;
                 self.replaced.put(get_time(), (std::mem::replace(&mut self.far[t], new), None));
             }
         }
-        for (&t, data) in changed.iter().zip(tile_meshes(world, &self.weights, &changed, self.quality == 0, 1)) {
+        for (&t, data) in changed.iter().zip(tile_meshes(world, &self.weights, &changed, 1)) {
             let new = build_tile(data, &mut self.by_name, &self.tex_dir, self.quality > 1)?;
             let water = water_mesh(world, t).map(|m| Still::new(&m, 0.0));
             self.replaced.put(get_time(), (std::mem::replace(&mut self.tiles[t], new), std::mem::replace(&mut self.water.tiles[t], water)));
@@ -989,16 +1001,15 @@ fn normal_pair(by_name: &mut HashMap<String, Texture2D>, tex_dir: &Folder, a: &s
 /// The meshes of a tile by material set.
 type TileMeshes = Vec<(Vec<u8>, Vec<Mesh>)>;
 
-/// The meshes of tiles `which`, worked out on all cores; `plain`: for Shader Quality 0, whose
-/// ground ends where the map does; `step` samples along a side of their squares.
-fn tile_meshes(world: &World, weights: &terrain_mat::Weights, which: &[usize], plain: bool, step: usize) -> Vec<TileMeshes> {
+/// The meshes of tiles `which`, worked out on all cores; `step` samples along a side of their squares.
+fn tile_meshes(world: &World, weights: &terrain_mat::Weights, which: &[usize], step: usize) -> Vec<TileMeshes> {
     let n = tiles_per_side(world.grid);
     crate::crew::map(which, |&t| {
         let at = ((t % n) * TILE, (t / n) * TILE);
         let sets = terrain_mat::batches_region(weights, (at.0, at.0 + TILE, at.1, at.1 + TILE), step);
         sets.into_iter()
             .map(|(set, tris)| {
-                let meshes = batch_meshes(world, weights, &set, &tris, at, plain);
+                let meshes = batch_meshes(world, weights, &set, &tris, at);
                 (set, meshes)
             })
             .collect()
@@ -1037,20 +1048,9 @@ fn build_tile(data: TileMeshes, by_name: &mut HashMap<String, Texture2D>, tex_di
     Ok(batches)
 }
 
-/// Where grid point `(c, r)` is drawn: those on the edge of the map 50 cells further out, so that
-/// no end of the land comes in sight.
-fn drawn_at(world: &World, c: usize, r: usize) -> [f32; 2] {
-    let out = |k: usize| match k {
-        0 => -50.0,
-        k if k == world.grid - 1 => k as f32 + 50.0,
-        k => k as f32,
-    };
-    world.grid_to_world([out(c), out(r)])
-}
-
 /// Meshes of one material set in the tile whose first sample is `at`; slot weights go in color0
 /// (slots 0-3) and uv (4-5).
-fn batch_meshes(world: &World, w: &terrain_mat::Weights, set: &[u8], tris: &[[usize; 3]], at: (usize, usize), plain: bool) -> Vec<Mesh> {
+fn batch_meshes(world: &World, w: &terrain_mat::Weights, set: &[u8], tris: &[[usize; 3]], at: (usize, usize)) -> Vec<Mesh> {
     const NONE: u16 = u16::MAX;
     let mut meshes = Vec::new();
     // the vertex of each sample of the tile
@@ -1069,7 +1069,7 @@ fn batch_meshes(world: &World, w: &terrain_mat::Weights, set: &[u8], tris: &[[us
                 for (k, &m) in set.iter().enumerate() {
                     ws[k] = w.get(i, m);
                 }
-                let p = if plain { world.grid_to_world([c as f32, r as f32]) } else { drawn_at(world, c, r) };
+                let p = world.grid_to_world([c as f32, r as f32]);
                 vertices.push(Vertex {
                     position: vec3(p[0], p[1], world.heights[i]),
                     uv: vec2(ws[4] as f32 / 255.0, ws[5] as f32 / 255.0),
@@ -1109,7 +1109,7 @@ fn water_mesh(world: &World, tile: usize) -> Option<Mesh> {
                 let s = &mut slot[(r - r0) * side + (c - c0)];
                 if *s == u16::MAX {
                     *s = vertices.len() as u16;
-                    let p = drawn_at(world, c, r);
+                    let p = world.grid_to_world([c as f32, r as f32]);
                     vertices.push(water_vertex(vec3(p[0], p[1], level), level - ground[k]));
                 }
                 indices.push(*s);
@@ -1143,7 +1143,7 @@ pub fn pick_ground(world: &World, origin: Vec3, dir: Vec3) -> Option<Vec3> {
                 }
             }
             let hit = origin + dir * b;
-            let land = hit.x.abs().max(hit.y.abs()) <= drawn_at(world, 0, 0)[1];
+            let land = hit.x.abs().max(hit.y.abs()) <= world.grid_to_world([0.0, -50.0])[1];
             return land.then(|| vec3(hit.x, hit.y, world.height_at([hit.x, hit.y])));
         }
         if p.z < -1000.0 {
@@ -1210,7 +1210,12 @@ fn wave_meshes(world: &World, small: bool) -> Vec<Mesh> {
             }
             let size = straight * CELL * n.z * if open { 2.0 * (random() + 0.5) } else { 0.3 * (1.0 + random()) };
             let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
-            let color = [byte(random()), byte(size * 0.01), byte(0.5 + 0.5 * random()), byte(if open { 1.0 } else { 0.35 })];
+            let color = [
+                byte(random()),
+                byte(size * 0.01),
+                byte(0.5 + 0.5 * random()),
+                byte(world.scenery_visibility(land.to_array()) * if open { 1.0 } else { 0.35 }),
+            ];
             let first = vertices.len() as u16;
             for uv in [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]] {
                 vertices.push(Vertex { position: land.extend(level + 2.0), uv: uv.into(), color, normal: dir.extend(0.0).extend(0.0) });

@@ -449,13 +449,18 @@ fn place_fixed(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Indu
     let mut out = Vec::new();
     // the scenario's places lie further apart on a larger map
     let k = world.spread();
+    let region = if world.layout.regional && world.layout.manhattan { crate::geography::region(&world.files.folder) } else { None };
     for (ti, t) in types.iter().enumerate() {
         for (at, turn, level, city) in &t.locations {
             let city = crate::world::city_tagged(&world.cities, city);
             let called = draw_name(rng, t);
             out.push(Industry {
                 ty: ti,
-                pos: at.map(|v| v * k),
+                pos: if let Some(delta) = city.and_then(|id| region?.factory_offset(&world.cities[id], k)) {
+                    [(at[0] + delta[0]) * k, (at[1] + delta[1]) * k]
+                } else {
+                    at.map(|v| v * k)
+                },
                 yaw: -turn.to_radians(),
                 level: *level,
                 city,

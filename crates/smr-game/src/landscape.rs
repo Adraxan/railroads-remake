@@ -31,18 +31,48 @@ pub struct Layout {
     /// may stand beyond its edge, where the camera does not go.
     #[serde(default)]
     pub on_map: bool,
+    /// Older saves rebuild their stations and industries around the original New Jersey site.
+    #[serde(default)]
+    pub manhattan: bool,
+    /// Rebuild pre-audit saves with their original city sites and generated towns.
+    #[serde(default)]
+    pub regional: bool,
 }
 
 impl Layout {
+    /// New games can use the scenario coordinates or the geographic corrections.
+    /// Keep the two historical save flags independent when loading existing games.
+    pub fn has_enhanced_sites(folder: &str) -> bool {
+        !folder.eq_ignore_ascii_case("Tutorial") && crate::geography::region(folder).is_some()
+    }
+
+    pub fn with_enhanced_sites(mut self, folder: &str, enhanced: bool) -> Self {
+        let enabled = enhanced && !self.land && !self.cities && Self::has_enhanced_sites(folder);
+        self.regional = enabled;
+        self.manhattan = enabled;
+        self
+    }
+
     /// What a save that does not say was played on.
     pub fn old() -> Self {
-        Self { exact: false, apart: false, last_try: false, on_map: false, ..Self::default() }
+        Self { exact: false, apart: false, last_try: false, on_map: false, manhattan: false, regional: false, ..Self::default() }
     }
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true, last_try: true, on_map: true }
+        Self {
+            seed: 1830,
+            land: false,
+            cities: false,
+            size: 0,
+            exact: true,
+            apart: true,
+            last_try: true,
+            on_map: true,
+            manhattan: false,
+            regional: false,
+        }
     }
 }
 

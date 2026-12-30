@@ -3,6 +3,7 @@
 
 mod finder;
 mod headless;
+mod map_preview;
 mod menu;
 mod options;
 mod sound;
@@ -979,6 +980,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         Some(sound::MenuSong::new(install, opts.gains()[sound::MUSIC]))
     };
     let mut film = None;
+    let seed = if headless::on() {
+        0
+    } else {
+        monkey::draw()
+            .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize))
+    };
+    let map_seed = args.iter().position(|a| a == "--map-seed").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
+    // Choose the map seed before previewing so generated towns survive launch.
+    let fresh = map_seed.unwrap_or(seed as u32);
     let setup = loop {
         let choice = if menu_load.is_some() {
             None
@@ -994,13 +1004,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(menu::Choice::Exit) => return After::Quit,
             Some(menu::Choice::Tutorial) => Some(menu::Setup {
                 folder: "Tutorial".into(),
+                layout: Layout { seed: fresh, ..Layout::default() },
                 difficulty: 1,
                 routing: 1,
                 rivals: 0,
-                size: 0,
                 start: None,
                 end_year: None,
-                random: [false; 2],
                 unlimited: false,
                 rules: Default::default(),
             }),
@@ -1021,7 +1030,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(menu::Choice::SinglePlayer) => {
                 film = None;
                 use_mods(install, &mut uitex).await;
-                match menu::new_game(install, &mut uitex).await {
+                match menu::new_game(install, &mut uitex, fresh).await {
                     Some(s) => Some(s),
                     None => continue,
                 }
@@ -1056,12 +1065,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         uitex = ui::UiTex::new(install);
     }
     ui::goods_of(install);
-    let seed = if headless::on() {
-        0
-    } else {
-        monkey::draw()
-            .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize))
-    };
     // `--loading-shot <png>`: save the loading screen (`--loading-screen N`: the N-th) and quit (check)
     let loading_shot = args.iter().position(|a| a == "--loading-shot").and_then(|i| args.get(i + 1)).cloned();
     let loading = loading::Loading::new(
@@ -1082,16 +1085,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     }
     // `--land`, `--cities`: the Randomize boxes; `--map-seed N`: the same map again;
     // `--map-size 0|1|2`: original, large, huge
-    let map_seed = args.iter().position(|a| a == "--map-seed").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
     let has = |f: &str| args.iter().any(|a| a == f);
-    let random = setup.as_ref().map_or([has("--land"), has("--cities")], |s| s.random);
-    let fresh = if setup.is_some() { seed as u32 } else { Layout::default().seed };
-    let cli_size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let size = setup.as_ref().map_or(cli_size, |s| s.size);
-    let mut layout = Layout { seed: map_seed.unwrap_or(fresh), land: random[0], cities: random[1], size, ..Layout::default() };
-    if let Some((_, l)) = saved {
-        layout = l;
-    }
+    let layout = saved.map(|(_, layout)| layout).or_else(|| setup.as_ref().map(|s| s.layout)).unwrap_or_else(|| {
+        let size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+        Layout { seed: map_seed.unwrap_or(Layout::default().seed), land: has("--land"), cities: has("--cities"), size, ..Layout::default() }
+            .with_enhanced_sites(&folder, has("--enhanced-city-placement") && !has("--original-city-placement"))
+    });
     loading.step(&mut uitex, 0).await;
     let w = match World::load_layout(install, &folder, layout) {
         Ok(w) => w,
@@ -3676,7 +3675,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }));
         }
         // so the edge of the map shows, and through the edges of the gravel
-        clear_background(Color::from_rgba(107, 115, 52, 255));
+        clear_background(smr_game::scene3d::HAZE);
         set_camera(&camera);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
@@ -3777,7 +3776,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let chosen = place.or(selected.and_then(|s| game.station_producers(s).first().copied()));
         let camera_at = Vec3::from(camera.position);
         let eye = labels::Eye { matrix: &matrix, at: camera_at, ahead: (camera.target - camera_at).normalize() };
-        labels::names(&game, &mut uitex, &eye, focus, chosen);
+        let mut panels = hud.panels().to_vec();
+        panels.push(list.rect(&game));
+        panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
+        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels);
         // the places it trades with, after a moment of pointing
         let trade = chosen
             .or(pointed.filter(|p| get_time() - p.1 >= labels::PATIENCE || shot.is_some()).map(|p| p.0))
@@ -5471,12 +5473,12 @@ fn build_clutter(
     world: &smr_game::world::World,
     density: u8,
 ) -> Option<smr_game::render_model::Instanced> {
-    use smr_game::clutter::{ClutterSets, place};
+    use smr_game::clutter::{ClutterSets, place_visible};
     let sets = ClutterSets::load(install).map_err(|e| eprintln!("clutter: {e:#}")).ok()?;
     // none beside an industry in the country
     let keep_out: Vec<([f32; 2], f32)> =
         world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
-    let groups: Vec<InstGroup> = place(world, &sets, density.into(), &keep_out)
+    let groups: Vec<InstGroup> = place_visible(world, &sets, density.into(), &keep_out)
         .into_iter()
         .map(|((kind, k), instances)| {
             let list = match kind {
