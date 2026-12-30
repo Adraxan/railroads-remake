@@ -318,6 +318,13 @@ fn world_start(world: &World) -> Calendar {
 pub const TABLE_CASH: i64 = 99_999_999;
 
 const SAVE_VERSION: u32 = 2;
+/// Of a game with other city sites than the scenario's. Up to 0.2.0-next.5 the game does not know
+/// them and would open such a save on the wrong map, but it refuses another version.
+const SITES_VERSION: u32 = 3;
+
+fn save_version(layout: &Layout) -> u32 {
+    if layout.manhattan || layout.regional { SITES_VERSION } else { SAVE_VERSION }
+}
 
 /// Auction length in world ticks (30 s) and the minimum left after a bid.
 pub const AUCTION_TICKS: i32 = 120;
@@ -572,7 +579,7 @@ impl Game {
 
     fn save_file(&self) -> SaveFile {
         SaveFile {
-            version: SAVE_VERSION,
+            version: save_version(&self.world.layout),
             scenario: self.world.name.clone(),
             folder: self.world.files.folder.clone(),
             layout: self.world.layout,
@@ -647,7 +654,7 @@ impl Game {
         let bytes = std::fs::read(path).unwrap_or_default();
         match serde_json::from_slice::<Head>(&bytes) {
             Err(_) => Some("The file type is incorrect."),
-            Ok(h) if h.version != SAVE_VERSION => Some("The file version is invalid."),
+            Ok(h) if !(SAVE_VERSION..=SITES_VERSION).contains(&h.version) => Some("The file version is invalid."),
             Ok(_) => serde_json::from_slice::<SaveFile>(&bytes).is_err().then_some("File version may be incorrect."),
         }
     }
@@ -655,7 +662,7 @@ impl Game {
     /// Load a game saved by [`Game::save_game`] onto freshly loaded scenario data.
     pub fn load_game(mut world: World, path: &std::path::Path) -> Result<Self> {
         let mut f: SaveFile = serde_json::from_slice(&std::fs::read(path)?)?;
-        ensure!(f.version == SAVE_VERSION, "Save version {} is not supported", f.version);
+        ensure!((SAVE_VERSION..=SITES_VERSION).contains(&f.version), "Save version {} is not supported", f.version);
         ensure!(f.scenario == world.name, "Save is for {}, not {}", f.scenario, world.name);
         ensure!(f.layout == world.layout, "Save is for another map of {}", world.name);
         ensure!(f.producers.len() == world.cities.len() + f.industries.len(), "Save does not match the map");
@@ -916,9 +923,10 @@ impl Game {
 
     /// How far city or industry `q` is from a place, its own size taken off: the squares of the
     /// distance over the ground and of half the diagonal of its box.
-    pub fn away_from(&self, q: usize, at: [f32; 3]) -> f32 {
+    /// `city` is half the size of `q` if it is a city.
+    pub fn away_from(&self, q: usize, at: [f32; 3], city: f32) -> f32 {
         let reach = match q.checked_sub(self.world.cities.len()) {
-            None => 300.0 + 100.0 * self.world.cities[q].level as f32,
+            None => city,
             Some(i) => self.world.industry_types[self.world.industries[i].ty].half_diag,
         };
         let p = self.seen_at(q);
@@ -934,8 +942,9 @@ impl Game {
         let makes = if p >= n && !self.producers[p].in_city { self.producers[p].recipes.iter().find_map(|r| r.output) } else { None };
         let mut out = vec![Partner { place: p, good: makes, deal: Deal::Itself }];
         let from = self.seen_at(p);
+        // (a city counts from its middle here)
         let mut others: Vec<(f32, usize)> =
-            (0..self.producers.len()).filter(|q| !own.contains(q)).map(|q| (self.away_from(q, from), q)).collect();
+            (0..self.producers.len()).filter(|q| !own.contains(q)).map(|q| (self.away_from(q, from, 0.0), q)).collect();
         others.sort_by(|a, b| a.0.total_cmp(&b.0));
         let here = |g: usize| own.iter().map(|&q| self.producers[q].available(g)).sum::<f32>();
         for (_, q) in others {
@@ -5466,16 +5475,30 @@ pub(crate) mod tests {
         let h = c.heading(c.t_at(s));
         let o = [p[0] - h.sin() * 1000.0, p[1] + h.cos() * 1000.0, p[2] + 1000.0];
         let d = [0, 1, 2].map(|a| (p[a] - o[a]) / 2f32.sqrt() / 1000.0);
-        let (q, at, _) = g.net.under_ray(o, d, 0).unwrap();
+        let (q, at, _) = g.net.under_ray(&g.world.structures, o, d, 0).unwrap();
         assert_eq!(q, k);
         assert!((at - s).abs() < 60.0, "{at} {s}");
-        assert!(g.net.under_ray(o, d, 1).is_none());
+        assert!(g.net.under_ray(&g.world.structures, o, d, 1).is_none());
+
+        // a level ray 15 below the rails meets their bed of gravel, which a bridge has not
+        let low = [p[0] - h.sin() * 1000.0, p[1] + h.cos() * 1000.0, p[2] - 15.0];
+        let across = [h.sin() + 1e-6, -h.cos() + 1e-6, 1e-6];
+        assert_eq!(g.net.under_ray(&g.world.structures, low, across, 0).map(|r| r.0), Some(k));
+        let mut bridged = g.net.clone();
+        let mut span =
+            crate::structures::Span { kind: crate::structures::Kind::Bridge, ty: 0, start: 0.0, pieces: vec![0], cost: 0, side: 0 };
+        while g.world.structures.span_len(&span) < c.length {
+            span.pieces.push(0);
+        }
+        bridged.pieces[k].spans = vec![span];
+        assert_ne!(bridged.under_ray(&g.world.structures, low, across, 0).map(|r| r.0), Some(k));
+        assert_eq!(bridged.under_ray(&g.world.structures, o, d, 0).map(|r| r.0), Some(k));
 
         // seen up to a rail's length from an end, new track starts at that end: a cut there left a
         // stub with a buffer stop
         for (s, node) in [(c.length - 5.0, g.net.pieces[k].b), (60.0, g.net.pieces[k].a)] {
             let p = c.point_at(s);
-            let (q, at, _) = g.net.under_ray([p[0], p[1], p[2] + 1000.0], [1e-6, 1e-6, -1.0], 0).unwrap();
+            let (q, at, _) = g.net.under_ray(&g.world.structures, [p[0], p[1], p[2] + 1000.0], [1e-6, 1e-6, -1.0], 0).unwrap();
             if q == k {
                 assert_eq!(g.net.start_at(q, at), (g.net.nodes[node].pieces.len() < 3).then_some(Target::Node(node)));
             }

@@ -4,6 +4,7 @@
 mod atmosphere;
 mod finder;
 mod headless;
+mod map_preview;
 mod menu;
 mod optics;
 mod options;
@@ -981,6 +982,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         Some(sound::MenuSong::new(install, opts.gains()[sound::MUSIC]))
     };
     let mut film = None;
+    let seed = if headless::on() {
+        0
+    } else {
+        monkey::draw()
+            .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize))
+    };
+    let map_seed = args.iter().position(|a| a == "--map-seed").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
+    // Choose the map seed before previewing so generated towns survive launch.
+    let fresh = map_seed.unwrap_or(seed as u32);
     let setup = loop {
         let choice = if menu_load.is_some() {
             None
@@ -996,13 +1006,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(menu::Choice::Exit) => return After::Quit,
             Some(menu::Choice::Tutorial) => Some(menu::Setup {
                 folder: "Tutorial".into(),
+                layout: Layout { seed: fresh, ..Layout::default() },
                 difficulty: 1,
                 routing: 1,
                 rivals: 0,
-                size: 0,
                 start: None,
                 end_year: None,
-                random: [false; 2],
                 unlimited: false,
                 rules: Default::default(),
             }),
@@ -1023,7 +1032,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(menu::Choice::SinglePlayer) => {
                 film = None;
                 use_mods(install, &mut uitex).await;
-                match menu::new_game(install, &mut uitex).await {
+                match menu::new_game(install, &mut uitex, fresh).await {
                     Some(s) => Some(s),
                     None => continue,
                 }
@@ -1058,12 +1067,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         uitex = ui::UiTex::new(install);
     }
     ui::goods_of(install);
-    let seed = if headless::on() {
-        0
-    } else {
-        monkey::draw()
-            .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize))
-    };
     // `--loading-shot <png>`: save the loading screen (`--loading-screen N`: the N-th) and quit (check)
     let loading_shot = args.iter().position(|a| a == "--loading-shot").and_then(|i| args.get(i + 1)).cloned();
     let loading = loading::Loading::new(
@@ -1084,16 +1087,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     }
     // `--land`, `--cities`: the Randomize boxes; `--map-seed N`: the same map again;
     // `--map-size 0|1|2`: original, large, huge
-    let map_seed = args.iter().position(|a| a == "--map-seed").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
     let has = |f: &str| args.iter().any(|a| a == f);
-    let random = setup.as_ref().map_or([has("--land"), has("--cities")], |s| s.random);
-    let fresh = if setup.is_some() { seed as u32 } else { Layout::default().seed };
-    let cli_size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let size = setup.as_ref().map_or(cli_size, |s| s.size);
-    let mut layout = Layout { seed: map_seed.unwrap_or(fresh), land: random[0], cities: random[1], size, ..Layout::default() };
-    if let Some((_, l)) = saved {
-        layout = l;
-    }
+    let layout = saved.map(|(_, layout)| layout).or_else(|| setup.as_ref().map(|s| s.layout)).unwrap_or_else(|| {
+        let size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+        Layout { seed: map_seed.unwrap_or(Layout::default().seed), land: has("--land"), cities: has("--cities"), size, ..Layout::default() }
+            .with_enhanced_sites(&folder, has("--enhanced-city-placement") && !has("--original-city-placement"))
+    });
     loading.step(&mut uitex, 0).await;
     let w = match World::load_layout(install, &folder, layout) {
         Ok(w) => w,
@@ -1849,13 +1848,17 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let edge = options::Options::mouse_speed(opts.mouse_scroll) * fast;
         let f = cam.forward2();
         let r = vec2(f.y, -f.x);
-        let mut mv = r * movement.x + f * movement.y;
+        // two keys the same way, such as Up and Page Up, go no faster than one
+        let (mut back, mut on) = (movement.min(Vec2::ZERO), movement.max(Vec2::ZERO));
         for (key, right, ahead) in SCROLL_KEYS {
             // a drop-down box that was clicked has the keys, that of the cities from the start
             if camera_down(key) {
-                mv += r * right + f * ahead;
+                let way = vec2(right, ahead);
+                (back, on) = (back.min(way), on.max(way));
             }
         }
+        let way = back + on;
+        let mv = r * way.x + f * way.y;
         let mut push = if orbit { mv * pan } else { Vec2::ZERO } + pan_by.unwrap_or_default();
         // the pointer at the window's edge or past it scrolls too, once it has moved
         pointer_moved |= mouse_delta_position() != Vec2::ZERO;
@@ -2185,12 +2188,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 _ => {}
             }
             // the clock: every 2 s, and a second one each second of the last 5
+            // not as it opens, but as it ends
             let left = game.auction.as_ref().map_or(-1, |a| a.ticks);
-            if left != auction_left && left > 0 {
-                if left % 8 == 0 {
+            let beat = if left < 0 && (1..=4).contains(&auction_left) { 0 } else { left };
+            if left != auction_left && beat >= 0 && heard.1 {
+                if beat % 8 == 0 {
                     sfx.play("AS2D_AUCTION_TICK");
                 }
-                if left <= 20 && left % 4 == 0 {
+                if beat <= 20 && beat % 4 == 0 {
                     sfx.play("AS2D_AUCTION_TIME_RUNNING_OUT");
                 }
             }
@@ -2766,7 +2771,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             // these, the reports and the routes leave no sound of the places behind them
             let world = reports.open.is_none() && buy.is_none() && !game.goals.over;
             music.tick(&game, &ears, world, get_frame_time());
-            ambience.tick(sfx, &game, &ears, world, get_frame_time());
+            ambience.tick(sfx, &game, &ears, world, get_frame_time(), models.as_ref().map_or(&[], |m| &m.city_reach));
             ears.held = held;
             // bells, whistles, machines at work: what the animations started
             for (script, at) in models.iter_mut().flat_map(|m| m.fx.heard.drain(..)) {
@@ -2783,7 +2788,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let hit = pointed_ground(&game.world, (ro, rd), size);
         let cursor = hit.map(|h| [h.x, h.y]);
         // your track seen under the mouse: on a bridge or a bank the ground there lies elsewhere
-        let seen = game.net.under_ray(ro.to_array(), rd.to_array(), 0);
+        let seen = game.net.under_ray(&game.world.structures, ro.to_array(), rd.to_array(), 0);
         if era_open.is_some() {
             let (r, ok) = era_intro_rects();
             hold::drag(ERA, r, mouse);
@@ -3118,7 +3123,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             (sel_train, lock_train) = (None, false);
             // the nearest under the mouse, as in 1.1: rails, a station's building,
             // an industry or a house of a city
-            let rails = seen.or_else(|| (1..game.players.len()).find_map(|o| game.net.under_ray(ro.to_array(), rd.to_array(), o)));
+            let rails = seen.or_else(|| {
+                (1..game.players.len()).find_map(|o| game.net.under_ray(&game.world.structures, ro.to_array(), rd.to_array(), o))
+            });
             let built = models.as_ref().and_then(|m| m.stands.under_ray(ro, rd));
             let far = [rails.map(|r| r.2), built.map(|b| b.1), works.map(|w| w.1), city.map(|c| c.1)].map(|d| d.unwrap_or(f32::INFINITY));
             let first = (0..far.len()).filter(|&k| far[k].is_finite()).min_by(|&a, &b| far[a].total_cmp(&far[b]));
@@ -3688,7 +3695,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         smr_game::light::set_direction(sun);
         // so the edge of the map shows, and through the edges of the gravel
-        clear_background(Color::from_rgba(107, 115, 52, 255));
+        clear_background(smr_game::scene3d::HAZE);
         set_camera(&camera);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
@@ -3792,12 +3799,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let chosen = place.or(selected.and_then(|s| game.station_producers(s).first().copied()));
         let camera_at = Vec3::from(camera.position);
         let eye = labels::Eye { matrix: &matrix, at: camera_at, ahead: (camera.target - camera_at).normalize() };
-        labels::names(&game, &mut uitex, &eye, focus, chosen);
         // the places it trades with, after a moment of pointing
         let trade = chosen
             .or(pointed.filter(|p| get_time() - p.1 >= labels::PATIENCE || shot.is_some()).map(|p| p.0))
             .map(|p| game.trade_partners(p))
             .unwrap_or_default();
+        let mut pointers = Vec::new();
         if !trade.is_empty() {
             let (o, d) = mouse_ray(&matrix, size * 0.5, size);
             let middle = pick_ground(&game.world, o, d).unwrap_or(view.target);
@@ -3807,8 +3814,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if selected.is_some() || place.is_some() || sel_train.is_some() || picked.is_some() {
                 panels.push(Rect::new(335.0, screen_height() - 187.0, 450.0, 183.0));
             }
-            labels::pointers(&game, &mut uitex, &eye, &trade, &panels, middle);
+            pointers = labels::pointers(&game, &eye, &trade, &panels, middle);
         }
+        let mut panels = hud.panels().to_vec();
+        panels.push(list.rect(&game));
+        panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
+        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels, &pointers);
+        labels::draw_pointers(&game, &mut uitex, &pointers);
         for (p, text, gain, since) in &floats {
             if let Some(s) = project(&matrix, *p) {
                 toolui::rising(text, s, *gain, get_time() - since);
@@ -4400,6 +4412,8 @@ struct Models {
     planned: (u64, f64),
     /// Half the size of each city.
     city_half: Vec<f32>,
+    /// Half the diagonal of the box around each city's houses, their heights included.
+    city_reach: Vec<f32>,
     /// City buildings and trees are see-through while track is being laid.
     faded: bool,
     /// Light added to each piece of track, and to the planned one.
@@ -4468,6 +4482,7 @@ impl Models {
             faded: false,
             planned: Default::default(),
             city_half: Vec::new(),
+            city_reach: Vec::new(),
             tint: Vec::new(),
             ghost_tint: Vec3::ZERO,
             stops: Vec::new(),
@@ -5050,14 +5065,11 @@ impl Models {
         if self.buildings.as_ref().is_some_and(|b| b.0 == towns.version) {
             return;
         }
-        let mut groups: Vec<InstGroup> = Vec::new();
         self.houses.clear();
         self.houses.resize_with(game.world.cities.len(), Vec::new);
         for (city, nif, p, yaw) in towns.buildings(&game.world) {
             let scale = smr_game::cities::CITY_SCALE;
             let z = smr_game::structures::surface(&game.world, p).0;
-            let (s, c) = yaw.sin_cos();
-            let (s, c) = (s * scale, c * scale);
             if !self.house_solids.contains_key(nif) {
                 self.house_solids.insert(nif.to_string(), self.cache.points(&self.assets, nif).map(|v| Rc::new(Solid::new(v))));
             }
@@ -5065,16 +5077,14 @@ impl Models {
                 let root = Mat4::from_translation(vec3(p[0], p[1], z)) * Mat4::from_rotation_z(yaw) * Mat4::from_scale(Vec3::splat(scale));
                 self.houses[city].push((solid.clone(), root));
             }
-            let inst = smr_game::clutter::Instance {
-                rows: [[c, -s, 0.0, p[0]], [s, c, 0.0, p[1]], [0.0, 0.0, scale, z]],
-                tint: [1.0, 1.0, 1.0, city as f32],
-            };
-            match groups.iter_mut().find(|g| g.nif == nif) {
-                Some(g) => g.instances.push(inst),
-                None => groups.push(InstGroup { nif: nif.to_string(), instances: vec![inst], shading: InstShading::City }),
-            }
         }
+        let groups = towns.groups(&game.world);
         self.city_half = towns.halves();
+        let around = |all: &Vec<(Rc<Solid>, Mat4)>| {
+            let all = all.iter().map(|(s, at)| s.boxed(*at)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            all.map_or(0.0, |(lo, hi)| hi.distance(lo) * 0.5)
+        };
+        self.city_reach = self.houses.iter().map(around).collect();
         self.buildings = None; // free the old buffers first
         self.buildings = Some((towns.version, self.cache.instanced(&self.assets, &groups)));
     }
@@ -5478,12 +5488,12 @@ fn build_clutter(
     world: &smr_game::world::World,
     density: u8,
 ) -> Option<smr_game::render_model::Instanced> {
-    use smr_game::clutter::{ClutterSets, place};
+    use smr_game::clutter::{ClutterSets, place_visible};
     let sets = ClutterSets::load(install).map_err(|e| eprintln!("clutter: {e:#}")).ok()?;
     // none beside an industry in the country
     let keep_out: Vec<([f32; 2], f32)> =
         world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
-    let groups: Vec<InstGroup> = place(world, &sets, density.into(), &keep_out)
+    let groups: Vec<InstGroup> = place_visible(world, &sets, density.into(), &keep_out)
         .into_iter()
         .map(|((kind, k), instances)| {
             let list = match kind {
