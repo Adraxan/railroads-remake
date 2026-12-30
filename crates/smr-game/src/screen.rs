@@ -381,10 +381,15 @@ fn scale_respects_fixed_dialogs() {
     assert_eq!(scale((640, 480), 0), 0.625);
 }
 
-pub fn ui_scale(percent: u16) -> f32 {
+fn ui_scale(percent: u16) -> f32 {
     let (w, h) = window::screen_size();
     let dpi = window::native_dpi_scale();
     scale(((w / dpi) as u32, (h / dpi) as u32), percent)
+}
+
+/// The scale used for layout, excluding the display's own pixel density.
+pub fn applied_ui_scale() -> f32 {
+    window::dpi_scale() / window::native_dpi_scale()
 }
 
 /// Apply settings each frame so resizes and display changes update layout.

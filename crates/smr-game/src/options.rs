@@ -1241,7 +1241,7 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
     let mut o = opts.clone();
     if SECTIONS[ui.tab].0 == "Graphics" {
         let (card, driver) = screen::card();
-        let scale = screen::ui_scale(opts.ui_scale) * 100.0;
+        let scale = screen::applied_ui_scale() * 100.0;
         label(&format!("Current scale {scale:.0}%"), vec2(place(9).1.x, page().y + 34.0));
         let at = vec2(page().x + 158.0, page().y + 108.0);
         label(&format!("Graphics Card Type: {card}"), at);
