@@ -220,7 +220,7 @@ pub fn lay_yard(world: &mut World, i: usize, taken: &mut [bool]) {
     }
 }
 
-/// Scenario industry types, in RRT_Industries.xml order or that of the original's table (`exact`).
+/// Append scenario-only industries to the common types before applying the original table order (`exact`).
 /// A field the scenario gives replaces the general one, its `<Production>` as a whole.
 pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<IndustryType>> {
     let global = read_xml(&crate::files::file(install, "Assets/XML/RRT_Industries.xml"))?;
@@ -234,7 +234,8 @@ pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<In
     let mut found = Vec::new();
     global.tree.descendants("RRTIndustry", &mut found);
     let mut out = Vec::new();
-    for t in found {
+    crate::world::add_definitions(&mut found, &own, "szName", "szModel");
+    for &t in &found {
         let Some(name) = t.value("szName") else { continue };
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {
             continue;
@@ -298,9 +299,7 @@ pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<In
     }
     if exact {
         // the table holds every type, those the scenario leaves out are taken off again
-        let mut all = Vec::new();
-        global.tree.descendants("RRTIndustry", &mut all);
-        let mut names: Vec<&str> = all.iter().filter_map(|t| t.value("szName")).collect();
+        let mut names: Vec<&str> = found.iter().filter_map(|t| t.value("szName")).collect();
         // Patch 1.1 strikes the fort off, which no scenario has. It is counted all the same: a seed
         // gives one map and a type has one number, which saved games hold, on every copy of the game.
         if !names.contains(&"Fort") {
