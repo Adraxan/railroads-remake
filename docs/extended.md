@@ -15,10 +15,14 @@ Extended includes everything from Classic. It is experimental and less tested.
 
 ## Display and atmosphere
 
-Open **Options → Graphics** and select **Full Screen** to use the display's full drawable resolution.
-On macOS this uses a borderless window, including the area beside the camera housing.
-Turn it off to return to the previous window. On a Mac, window sizes are in points and the
-fullscreen readout is in pixels.
+Open **Options → Graphics**. On macOS, **Display Mode** offers three choices.
+
+- **Windowed** uses a regular resizable window.
+- **Fullscreen** opens a native macOS Space. Existing fullscreen settings keep this behavior.
+- **Borderless Fullscreen** fills the panel, including the area beside the camera housing.
+
+Choose **Windowed** to return to the previous window. On a Mac, window sizes are in points and
+the fullscreen readout is in pixels. Other platforms keep the **Full Screen** checkbox.
 
 **Interface Scale** changes the menus and HUD while keeping the world at full resolution.
 The default **100%** keeps the original interface size at every resolution. Choose **Optimized**

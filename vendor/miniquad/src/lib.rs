@@ -353,6 +353,23 @@ pub mod window {
         d.screen_position
     }
 
+    /// Native fullscreen uses a Space. Borderless stays on the current desktop.
+    #[cfg(target_os = "macos")]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MacosWindowMode {
+        Windowed,
+        Fullscreen,
+        Borderless,
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_macos_window_mode(mode: MacosWindowMode) {
+        let d = native_display().lock().unwrap();
+        if !d.hidden {
+            d.native_requests.send(native::Request::SetWindowMode(mode)).unwrap();
+        }
+    }
+
     pub fn set_fullscreen(fullscreen: bool) {
         let d = native_display().lock().unwrap();
         if d.hidden {
