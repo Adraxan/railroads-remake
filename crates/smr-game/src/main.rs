@@ -3776,15 +3776,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let chosen = place.or(selected.and_then(|s| game.station_producers(s).first().copied()));
         let camera_at = Vec3::from(camera.position);
         let eye = labels::Eye { matrix: &matrix, at: camera_at, ahead: (camera.target - camera_at).normalize() };
-        let mut panels = hud.panels().to_vec();
-        panels.push(list.rect(&game));
-        panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
-        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels);
         // the places it trades with, after a moment of pointing
         let trade = chosen
             .or(pointed.filter(|p| get_time() - p.1 >= labels::PATIENCE || shot.is_some()).map(|p| p.0))
             .map(|p| game.trade_partners(p))
             .unwrap_or_default();
+        let mut pointers = Vec::new();
         if !trade.is_empty() {
             let (o, d) = mouse_ray(&matrix, size * 0.5, size);
             let middle = pick_ground(&game.world, o, d).unwrap_or(view.target);
@@ -3794,8 +3791,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if selected.is_some() || place.is_some() || sel_train.is_some() || picked.is_some() {
                 panels.push(Rect::new(335.0, screen_height() - 187.0, 450.0, 183.0));
             }
-            labels::pointers(&game, &mut uitex, &eye, &trade, &panels, middle);
+            pointers = labels::pointers(&game, &eye, &trade, &panels, middle);
         }
+        let mut panels = hud.panels().to_vec();
+        panels.push(list.rect(&game));
+        panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
+        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels, &pointers);
+        labels::draw_pointers(&game, &mut uitex, &pointers);
         for (p, text, gain, since) in &floats {
             if let Some(s) = project(&matrix, *p) {
                 toolui::rising(text, s, *gain, get_time() - since);
@@ -5040,14 +5042,11 @@ impl Models {
         if self.buildings.as_ref().is_some_and(|b| b.0 == towns.version) {
             return;
         }
-        let mut groups: Vec<InstGroup> = Vec::new();
         self.houses.clear();
         self.houses.resize_with(game.world.cities.len(), Vec::new);
         for (city, nif, p, yaw) in towns.buildings(&game.world) {
             let scale = smr_game::cities::CITY_SCALE;
             let z = smr_game::structures::surface(&game.world, p).0;
-            let (s, c) = yaw.sin_cos();
-            let (s, c) = (s * scale, c * scale);
             if !self.house_solids.contains_key(nif) {
                 self.house_solids.insert(nif.to_string(), self.cache.points(&self.assets, nif).map(|v| Rc::new(Solid::new(v))));
             }
@@ -5055,15 +5054,8 @@ impl Models {
                 let root = Mat4::from_translation(vec3(p[0], p[1], z)) * Mat4::from_rotation_z(yaw) * Mat4::from_scale(Vec3::splat(scale));
                 self.houses[city].push((solid.clone(), root));
             }
-            let inst = smr_game::clutter::Instance {
-                rows: [[c, -s, 0.0, p[0]], [s, c, 0.0, p[1]], [0.0, 0.0, scale, z]],
-                tint: [1.0, 1.0, 1.0, city as f32],
-            };
-            match groups.iter_mut().find(|g| g.nif == nif) {
-                Some(g) => g.instances.push(inst),
-                None => groups.push(InstGroup { nif: nif.to_string(), instances: vec![inst], shading: InstShading::City }),
-            }
         }
+        let groups = towns.groups(&game.world);
         self.city_half = towns.halves();
         let around = |all: &Vec<(Rc<Solid>, Mat4)>| {
             let all = all.iter().map(|(s, at)| s.boxed(*at)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
