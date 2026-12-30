@@ -50,6 +50,8 @@ pub struct Options {
     pub skip_era: bool,
     pub copy_consists: bool,
     pub no_clouds: bool,
+    /// Whether the compass is on the map (ours).
+    pub compass: bool,
     /// Whether water mirrors what stands by it (EnableReflections, which only the original's
     /// Settings.ini has).
     pub reflections: bool,
@@ -122,6 +124,7 @@ impl Default for Options {
             skip_era: false,
             copy_consists: true,
             no_clouds: false,
+            compass: false,
             reflections: true,
             window: (1280, 900),
             samples: 4,
@@ -494,6 +497,7 @@ const SECTIONS: [Section; 9] = [
                 |o, k| o.ui_scale = screen::SCALES[k],
             ),
             Row::Check("Water Reflections", "Mirror the shoreline in water with Medium or High shader quality.", |o| &mut o.reflections),
+            Row::Check("Show Compass", "Shows the compass on the map.", |o| &mut o.compass),
         ],
     ),
     (
@@ -739,6 +743,8 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
             // two columns alike: a check box over three lists
             let (x, y) = (if i < 4 { 50.0 } else { 100.0 + wide }, 100.0 + 2.0 * LINE + 20.0);
             match i % 4 {
+                // (ours, under the first column)
+                _ if i == 10 => check(50.0, y + BOX + 20.0 + 3.0 * step, wide),
                 0 => check(x, y, wide),
                 n => list(x, y + BOX + 20.0 + (n as f32 - 1.0) * step, wide),
             }
@@ -1337,6 +1343,15 @@ mod tests {
         o.lighting = false;
         o.intensity = 0.75;
         assert!(Options::read(&serde_json::to_vec(&o).unwrap()).unwrap() == o);
+    }
+
+    #[test]
+    fn the_compass_is_hidden_until_it_is_asked_for() {
+        assert!(!Options::default().compass);
+        let mut opts = Options::read(br#"{"no_clouds":true}"#).unwrap();
+        assert!(!opts.compass);
+        opts.compass = true;
+        assert!(Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().compass);
     }
 
     #[test]
