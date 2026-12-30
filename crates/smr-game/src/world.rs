@@ -1,5 +1,6 @@
 //! Static world loaded from the original game files: terrain grid and cities.
 
+use crate::crew::go_on;
 use crate::files::{Folder, file};
 use crate::landscape::Layout;
 use crate::lists::tree;
@@ -7,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use smr_data::{DecodePolicy, parse_xml};
 use std::cell::LazyCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 /// Height samples per side of the scenario grid. A larger map (ours) has more: [`World::grid`].
 pub const GRID: usize = 601;
@@ -524,6 +526,23 @@ impl World {
         self.half() * SPACING * 0.7
     }
 
+    /// Only the unused margin fades. Finish before the outermost terrain samples.
+    pub(crate) fn haze_bounds(&self) -> [f32; 2] {
+        let edge = self.half() * SPACING;
+        [edge * 0.80, edge * 0.99]
+    }
+
+    /// Match the terrain shader's smoothstep along both axes, including corners.
+    pub(crate) fn scenery_visibility(&self, pos: [f32; 2]) -> f32 {
+        let [start, end] = self.haze_bounds();
+        pos.into_iter()
+            .map(|v| {
+                let t = ((v.abs() - start) / (end - start)).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            })
+            .product()
+    }
+
     /// Which of [`Self::ages`] a year is in; after them all the last one goes on.
     pub fn age(&self, year: u32) -> usize {
         self.ages.iter().position(|a| year <= a.stop).unwrap_or(self.ages.len().saturating_sub(1))
@@ -540,6 +559,11 @@ impl World {
 
     /// The same with a game's own industries, buildings and, if chosen, land and city places.
     pub fn load_layout(install: &Path, folder: &str, layout: Layout) -> Result<Self> {
+        Self::load_until(install, folder, layout, &AtomicBool::new(false))
+    }
+
+    /// The same, given up soon after `stop` is set.
+    pub fn load_until(install: &Path, folder: &str, layout: Layout, stop: &AtomicBool) -> Result<Self> {
         let files = ScenarioFiles::find(install, folder)?;
         let scenario = read_xml(&files.xml)?;
         let name = scenario.tree.value("szMapName").unwrap_or(folder).to_string();
@@ -570,12 +594,25 @@ impl World {
         let source = channel(0, 0);
         let blend = channel(3, 0);
         let water = channel(4, 0);
+        go_on(stop)?;
         let heights = smr_map::filter_heights_single(grid, grid, &source, &blend, VERTICAL_SCALE)?;
+        go_on(stop)?;
 
         let names = Names::load(install, Some(&files));
         let cities_file = files.cities.as_ref().ok_or_else(|| anyhow::anyhow!("{folder}: no cities"))?;
         let cities_xml = read_xml(cities_file)?;
         let city_types = crate::cities::types(install, cities_file)?;
+        let region = if layout.regional
+            && layout.manhattan
+            && !layout.land
+            && !layout.cities
+            && grid == GRID
+            && crate::files::map(install).is_none()
+        {
+            crate::geography::region(folder)
+        } else {
+            None
+        };
         let mut cities = Vec::new();
         for node in cities_xml.tree.named("City") {
             let Some(tag) = node.value("szName") else {
@@ -584,7 +621,21 @@ impl World {
             let (Some(x), Some(y)) = (node.number::<i32>("StartX")?, node.number::<i32>("StartY")?) else {
                 continue;
             };
-            let Ok(pos) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
+            let Ok(mut pos) = smr_map::city_world_xy_single([x, y], SPACING) else { continue };
+            if let Some(grid) = region.and_then(|r| r.site(tag, [x, y])) {
+                pos = crate::geography::position(grid);
+            } else if !layout.regional
+                && layout.manhattan
+                && !layout.land
+                && !layout.cities
+                && folder.eq_ignore_ascii_case("US_East")
+                && grid == GRID
+                && tag == "TAG_US_NORTHEAST_NAME_NEW_YORK"
+                && [x, y] == [299, 45]
+            {
+                // Saves between the Manhattan correction and the regional audit.
+                pos = crate::geography::position([448, 156]);
+            }
             // (a kind that is not listed counts as the smallest)
             let level = node.value("Type").and_then(|k| city_types.iter().find(|t| t.name.eq_ignore_ascii_case(k))).map_or(0, |t| t.size);
             cities.push(City {
@@ -613,6 +664,7 @@ impl World {
         let goods = load_goods(install, files.goods.as_deref())?;
         let car_types = load_car_types(install, files.cars.as_deref().unwrap_or(Path::new("")), &goods)?;
         measure_trains(install, &mut engines, &goods, &car_types);
+        go_on(stop)?;
         let mut world = Self {
             name,
             grid,
@@ -670,22 +722,35 @@ impl World {
         if layout.land {
             let trees: Vec<u8> = crate::clutter::ClutterSets::load(install)?.trees.iter().map(|t| t.uid).collect();
             crate::landscape::randomize_land(&mut world, &trees, &mut rng);
+            go_on(stop)?;
             world.rebuild_heights()?;
         }
+        go_on(stop)?;
         let listed = world.cities.len();
         if layout.size > 0 {
+            let region = region.filter(|r| r.has_regional_towns());
+            let mut towns = crate::cities::Lcg(layout.seed ^ 0xB166);
+            if let Some(r) = region {
+                r.populate(&mut world, &mut towns);
+            }
             let grid = crate::bigmap::grid_of(layout.size);
             crate::bigmap::stretch(&mut world, grid);
+            go_on(stop)?;
             world.rebuild_heights()?;
+            go_on(stop)?;
             let k = world.spread();
             for c in &mut world.cities {
                 c.pos = [c.pos[0] * k, c.pos[1] * k];
             }
-            crate::bigmap::add_cities(&mut world, install, &mut crate::cities::Lcg(layout.seed ^ 0xB166));
+            if region.is_none() {
+                crate::bigmap::add_cities(&mut world, install, &mut towns);
+            }
         }
+        go_on(stop)?;
         if layout.cities {
-            crate::landscape::randomize_cities(&mut world, &mut rng);
+            crate::landscape::randomize_cities(&mut world, &mut rng, stop);
         }
+        go_on(stop)?;
         if layout.exact {
             let tags: Vec<String> = world.cities[..listed].iter().map(|c| c.tag.clone()).collect();
             let order = crate::tables::order(&tags.iter().map(String::as_str).collect::<Vec<_>>());
@@ -699,8 +764,11 @@ impl World {
             Ok(s) => world.structures = s,
             Err(e) => eprintln!("structures: {e:#}"),
         }
+        go_on(stop)?;
         // industries press their stamps into the terrain, so they are part of loading the map
-        if let Err(e) = crate::industries::setup(&mut world, install) {
+        let industries = crate::industries::setup(&mut world, install, stop);
+        go_on(stop)?;
+        if let Err(e) = industries {
             eprintln!("industries: {e:#}");
         }
         // (none on a random landscape)
@@ -830,6 +898,14 @@ impl World {
         let max = (self.grid - 1) as f32;
         let (c, r) = (g[0].round().clamp(0.0, max) as usize, g[1].round().clamp(0.0, max) as usize);
         crate::terrain_mat::material_of(self.material[self.index(c, r)])
+    }
+
+    /// How deep the water is at the nearest sample, by the map's own bytes; None where it is dry.
+    pub fn depth_at(&self, p: [f32; 2]) -> Option<f32> {
+        let [c, r] = self.to_grid(p).map(|x| x.round_ties_even().clamp(0.0, (self.grid - 1) as f32) as usize);
+        let i = self.index(c, r);
+        let deep = (self.water[i] as f32 + 0.95 - self.source[i] as f32) * VERTICAL_SCALE;
+        (deep > 0.0).then_some(deep)
     }
 
     /// Water surface `(water + 0.95)·12` at the nearest sample, when it is wet.
@@ -1501,6 +1577,8 @@ pub struct ScenarioFiles {
     pub names: Option<PathBuf>,
     /// All of them by the tag that names them.
     lists: Vec<(String, PathBuf)>,
+    /// The files of its folder, those of a patch and of the game.
+    beside: Vec<PathBuf>,
 }
 
 /// A folder of a scenario.
@@ -1567,6 +1645,7 @@ impl ScenarioFiles {
             quayle: listed("QuayleXMLFile"),
             eras: listed("EraXMLFile"),
             lists,
+            beside: dir.list(),
             xml,
         })
     }
@@ -1576,16 +1655,16 @@ impl ScenarioFiles {
         self.lists.iter().find(|l| l.0 == tag).map(|l| l.1.clone())
     }
 
-    /// The picture of the map the new game screen shows.
+    /// The picture of the map the new game screen shows. That of `map_mp_01.tga` is `map_mp01_thumbnail.dds`.
+    /// A patch may bring a map without it: the game's own is shown then.
     pub fn thumbnail(&self) -> Option<PathBuf> {
-        let stem = self.map.as_ref()?.file_stem()?.to_str()?.to_lowercase();
-        let beside = |p: &Path| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(str::to_lowercase)
-                .is_some_and(|n| n.ends_with("_thumbnail.dds") && n.starts_with(&stem))
+        let plain = |name: &str| name.to_lowercase().replace('_', "");
+        let stem = plain(self.map.as_ref()?.file_stem()?.to_str()?);
+        let its = |p: &PathBuf| {
+            p.file_name().and_then(|n| n.to_str()).map(plain).is_some_and(|n| n.ends_with("thumbnail.dds") && n.starts_with(&stem))
         };
-        std::fs::read_dir(self.map.as_ref()?.parent()?).ok()?.flatten().map(|e| e.path()).find(|p| beside(p))
+        let near = std::fs::read_dir(self.map.as_ref()?.parent()?).into_iter().flatten().flatten().map(|e| e.path());
+        near.chain(self.beside.iter().cloned()).find(its)
     }
 }
 

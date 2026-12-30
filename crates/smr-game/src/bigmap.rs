@@ -177,6 +177,54 @@ mod tests {
     use crate::world::install_dir;
 
     #[test]
+    fn city_placement_only_changes_fixed_scenario_sites() {
+        let original = Layout::default();
+        assert!(!original.manhattan && !original.regional);
+        let enhanced = original.with_enhanced_sites("US_East", true);
+        assert_eq!(enhanced, Layout { manhattan: true, regional: true, ..original });
+        assert_eq!(enhanced.with_enhanced_sites("US_East", false), original);
+        for folder in ["Tutorial", "tutorial", "Santa", "My Map"] {
+            assert_eq!(original.with_enhanced_sites(folder, true), original);
+        }
+        for layout in [Layout { cities: true, ..original }, Layout { land: true, ..original }] {
+            assert_eq!(layout.with_enhanced_sites("US_East", true), layout);
+        }
+        for layout in [original, Layout { manhattan: true, ..original }, enhanced] {
+            assert_eq!(serde_json::from_value::<Layout>(serde_json::to_value(layout).unwrap()).unwrap(), layout);
+        }
+    }
+
+    #[test]
+    fn saves_before_manhattan_keep_the_original_site() {
+        let old: Layout = serde_json::from_str(r#"{"seed":1830,"land":false,"cities":false,"size":2}"#).unwrap();
+        assert!(!old.manhattan && !Layout::old().manhattan);
+        assert!(!old.regional && !Layout::old().regional);
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn northeast_new_york_is_between_the_rivers() {
+        let install = install_dir();
+        let ny = |w: &World| w.cities.iter().find(|c| c.tag == "TAG_US_NORTHEAST_NAME_NEW_YORK").unwrap().pos;
+        for size in 0..SIZES {
+            let layout = Layout { size, ..Layout::default() };
+            let w = World::load_layout(&install, "US_East", layout.with_enhanced_sites("US_East", true)).unwrap();
+            let original = World::load_layout(&install, "US_East", layout).unwrap();
+            let [x, y] = original.to_grid(ny(&original));
+            assert!((x - 419.2 * original.spread()).abs() < 0.001);
+            assert!((y - 216.0 * original.spread()).abs() < 0.001);
+            let k = w.spread();
+            let pos = ny(&w);
+            assert_eq!(w.to_grid(pos), [448.0 * k, 156.0 * k]);
+            assert!(!w.in_water(pos));
+            let wet = |col: f32, row: f32| w.flooded((col * k) as usize, (row * k) as usize);
+            assert!(wet(434.0, 156.0) && wet(468.0, 156.0) && wet(448.0, 176.0));
+        }
+        let old = World::load_layout(&install, "US_East", Layout { size: 2, manhattan: false, ..Layout::default() }).unwrap();
+        assert_eq!(old.to_grid(ny(&old)), [838.4, 432.0]);
+    }
+
+    #[test]
     #[ignore = "needs the original game"]
     fn large_maps_keep_the_land_and_add_cities() {
         let install = install_dir();

@@ -11,8 +11,7 @@ use smr_game::producers::Owner;
 
 /// A line of icons: their 32 px stand on the line of the 22 px figures.
 const ICONS: f32 = 38.0;
-/// A place's name in 22 px, everything else in 12.
-const NAME: f32 = 24.0;
+/// Height of a line of detail text.
 const LINE: f32 = 12.0;
 /// How many pointers may stand at the edge of the screen, the place itself among them.
 const AT_EDGE: usize = 4;
@@ -56,12 +55,23 @@ enum Bit {
     Text(String),
 }
 
+impl Bit {
+    fn width(&self, figures: f32) -> f32 {
+        match self {
+            Bit::Good(_) => 32.0,
+            Bit::Text(t) => said(t, figures, Face::City),
+        }
+    }
+}
+
+enum Row {
+    Text(String),
+    Icons(Vec<Bit>, f32),
+}
+
 /// Icons and figures centred on `x`, their line starting at `y`.
 fn bits(game: &Game, tex: &mut UiTex, line: &[Bit], x: f32, y: f32, figures: f32) {
-    let wide = |b: &Bit| match b {
-        Bit::Good(_) => 32.0,
-        Bit::Text(t) => said(t, figures, Face::City),
-    };
+    let wide = |b: &Bit| b.width(figures);
     let mut x = (x - line.iter().map(wide).sum::<f32>() * 0.5).round();
     for b in line {
         match b {
@@ -79,13 +89,80 @@ fn bits(game: &Game, tex: &mut UiTex, line: &[Bit], x: f32, y: f32, figures: f32
     }
 }
 
-/// The names of the cities, and all about the place pointed at or chosen.
-pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, chosen: Option<usize>) {
+/// The closest free rectangle either sits at the preferred point or touches
+/// an obstacle. Sweep those rows, sliding left or right past blocked intervals.
+fn place(site: Vec2, size: Vec2, screen: Vec2, occupied: &[Rect], sites: &[Rect]) -> Option<Rect> {
+    let limit = (screen - size).floor();
+    if limit.min_element() < 0.0 {
+        return None;
+    }
+    let preferred = vec2(site.x - size.x * 0.5, site.y + 8.).round().clamp(Vec2::ZERO, limit);
+    let rect = |x, y| Rect::new(x, y, size.x, size.y);
+    let first = rect(preferred.x, preferred.y);
+    if !occupied.iter().chain(sites).any(|r| r.overlaps(&first)) {
+        return Some(first);
+    }
+    let mut blocked: Vec<_> = occupied.iter().chain(sites).collect();
+    blocked.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
+    let mut best = None;
+    let mut score = f32::INFINITY;
+    let rows = blocked.iter().flat_map(|r| [(r.y - size.y - 1.).floor(), r.bottom().ceil() + 1.]);
+    for y in [preferred.y, (site.y - size.y - 8.).round(), 0., limit.y].into_iter().chain(rows) {
+        if y < 0. || y > limit.y {
+            continue;
+        }
+        let dy = (site.y - site.y.clamp(y, y + size.y)).abs();
+        if dy * dy > score {
+            continue;
+        }
+        let mut left = 0.0_f32;
+        let mut consider = |lo: f32, hi: f32| {
+            if lo > hi {
+                return;
+            }
+            let x = preferred.x.clamp(lo, hi);
+            let dx = site.x - site.x.clamp(x, x + size.x);
+            // Prefer a centred name when both positions are near the site.
+            let cost = dx * dx + dy * dy + 0.08 * (x - preferred.x).powi(2);
+            if cost < score {
+                score = cost;
+                best = Some(rect(x, y));
+            }
+        };
+        for r in &blocked {
+            if r.bottom() < y || r.y > y + size.y {
+                continue;
+            }
+            consider(left, limit.x.min((r.x - size.x - 1.).floor()));
+            left = left.max(r.right().ceil() + 1.);
+            if left > limit.x {
+                break;
+            }
+        }
+        consider(left, limit.x);
+    }
+    best
+}
+
+/// The names of the cities, and all about the place pointed at or chosen. They leave the `panels`
+/// free and, as long as there is room for them elsewhere, the `pointers`.
+pub fn names(
+    game: &Game,
+    tex: &mut UiTex,
+    eye: &Eye,
+    pointed: Option<usize>,
+    chosen: Option<usize>,
+    panels: &[Rect],
+    pointers: &[Pointer],
+) {
     let city_of = |p: usize| match game.producers[p].owner {
         Owner::Industry(i) => game.world.industries[i].city,
         _ => None,
     };
     let offer = game.events.mayor.as_ref();
+    let mut sites = Vec::new();
+
+    let mut visible = Vec::new();
     for p in 0..game.producers.len() {
         let is_city = matches!(game.producers[p].owner, Owner::City(_));
         if city_of(p).is_some() {
@@ -96,74 +173,131 @@ pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, ch
         if !is_city && about.is_none() {
             continue;
         }
-        let Some(s) = eye.sees(Vec3::from(game.seen_at(p)) + Vec3::Z * 500.0) else { continue };
-        // the original sets the top of the label this far down
-        let mut y = (s.y * 1.2).round();
-        let offer = offer.filter(|m| mine(&m.target));
-        let color = if offer.is_some() && about.is_none() { YELLOW } else { WHITE };
-        city(&game.producers[p].name, s.x, y + 17.0, 22.0, color);
-        y += NAME;
-        let Some(about) = about else {
-            continue;
-        };
-        let line = |t: &str, y: &mut f32| {
-            city(t, s.x, *y + 9.0, 12.0, WHITE);
-            *y += LINE;
-        };
-        line(&altitude(game, p, chosen), &mut y);
-        let trade = Trade::of(game, &game.with_works(p));
-        if !trade.gives.is_empty() {
-            line("Supply", &mut y);
-            let mut row = Vec::new();
-            for (k, &(g, n)) in trade.gives.iter().enumerate() {
-                if k > 0 {
-                    row.push(Bit::Text(" ".into()));
-                }
-                row.extend([Bit::Good(g), Bit::Text(n.to_string())]);
+        let Some(site) = eye.sees(Vec3::from(game.seen_at(p))) else { continue };
+        sites.push(Rect::new(site.x - 4., site.y - 4., 8., 8.));
+        let mission = offer.filter(|m| mine(&m.target));
+        visible.push((p, site, about, mission));
+    }
+    visible.sort_by_key(|&(_, _, about, mission)| (about.is_none(), about != pointed, mission.is_none()));
+    let screen = vec2(screen_width(), screen_height());
+    // Use smaller type on compact views when many names share the screen.
+    let base = if visible.len() > 15 { (screen.y / 48.).round().clamp(16., 22.) } else { 22. };
+    let covered: Vec<Rect> = panels.iter().copied().chain(pointers.iter().flat_map(Pointer::covers)).collect();
+    let mut occupied = Vec::new();
+    let mut layout = Vec::new();
+    // Retry the whole layout at a smaller size if it cannot fit. Details
+    // yield to names on very small screens.
+    let sizes = [(base, true), (base.min(14.), true), (12., true), (12., false), (10., false), (8., false)];
+    let beside = sizes[..4].iter().filter(|_| !pointers.is_empty()).map(|&s| (&covered[..], s));
+    for (kept, (font, show_details)) in beside.chain(sizes.map(|s| (panels, s))) {
+        occupied.clear();
+        occupied.extend_from_slice(kept);
+        layout.clear();
+        for &(p, site, about, mission) in &visible {
+            let name = &game.producers[p].name;
+            let color = if mission.is_some() && about.is_none() { YELLOW } else { WHITE };
+            let rows = about.filter(|_| show_details).map(|a| details(game, p, a, chosen, mission)).unwrap_or_default();
+            let name_height = font + 2.;
+            let mut size = vec2(said(name, font, Face::City), name_height);
+            for row in &rows {
+                let (w, h) = match row {
+                    Row::Text(t) => (said(t, 12., Face::City), LINE),
+                    Row::Icons(bits, f) => (bits.iter().map(|b| b.width(*f)).sum(), ICONS),
+                };
+                size.x = size.x.max(w);
+                size.y += h;
             }
-            bits(game, tex, &row, s.x, y, 22.0);
-            y += ICONS;
+            // Include the shadow and a gutter around the entire block.
+            size += vec2(10., 6.);
+            let Some(rect) = place(site, size, screen, &occupied, &sites) else { break };
+            occupied.push(rect);
+            layout.push((site, rect, name, font, color, rows));
         }
-        let takes = |goods: &[usize]| goods.iter().map(|&g| Bit::Good(g)).collect::<Vec<_>>();
-        if !trade.takes.is_empty() {
-            line("Demand", &mut y);
-            bits(game, tex, &takes(&trade.takes), s.x, y, 22.0);
-            y += ICONS;
-        }
-        // an industry of the city pointed at tells of itself
-        let own = (about != p).then(|| Trade::of(game, &[about]));
-        let turns = own.as_ref().map_or(&trade.turns, |o| &o.turns);
-        let row = match &own {
-            Some(o) if o.turns.is_empty() => {
-                if !o.takes.is_empty() {
-                    line(&format!("{} Demands", game.producers[about].name), &mut y);
-                }
-                takes(&o.takes)
-            }
-            _ => {
-                if !turns.is_empty() {
-                    line(&own.as_ref().map_or("Processes".to_string(), |_| format!("{} Processes", game.producers[about].name)), &mut y);
-                }
-                let mut row = Vec::new();
-                for (k, &(from, to)) in turns.iter().enumerate() {
-                    if k > 0 {
-                        row.push(Bit::Text(", ".into()));
-                    }
-                    row.extend([Bit::Good(from), Bit::Text("->".into()), Bit::Good(to)]);
-                }
-                row
-            }
-        };
-        if !row.is_empty() {
-            bits(game, tex, &row, s.x, y, 22.0);
-            y += ICONS;
-        }
-        if let Some(m) = offer {
-            line("Mission", &mut y);
-            let left = (m.carloads as f32 - m.brought.first().copied().unwrap_or(0.0)).max(1.0).round();
-            bits(game, tex, &[Bit::Text("Deliver ".into()), Bit::Good(m.good), Bit::Text(format!("{left}"))], s.x, y, 12.0);
+        if layout.len() == visible.len() {
+            break;
         }
     }
+    // Draw leaders behind the type. The dot marks the actual ground point,
+    // including when another name or a HUD panel pushed the text aside.
+    for &(site, rect, _, _, color, _) in &layout {
+        let end = site.clamp(vec2(rect.x, rect.y), vec2(rect.right(), rect.bottom()));
+        draw_line(site.x, site.y, end.x, end.y, 3., Color::new(0., 0., 0., 0.65));
+        draw_line(site.x, site.y, end.x, end.y, 1., color);
+        draw_circle(site.x, site.y, 3., BLACK);
+        draw_circle(site.x, site.y, 2., color);
+    }
+    for (_, rect, name, font, color, rows) in layout {
+        let x = rect.x + rect.w * 0.5;
+        let mut y = rect.y + 3.;
+        city(name, x, y + (font * 0.77).round(), font, color);
+        y += font + 2.;
+        for row in rows {
+            match row {
+                Row::Text(t) => {
+                    city(&t, x, y + 9., 12., WHITE);
+                    y += LINE;
+                }
+                Row::Icons(row, f) => {
+                    bits(game, tex, &row, x, y, f);
+                    y += ICONS;
+                }
+            }
+        }
+    }
+}
+
+fn details(game: &Game, p: usize, about: usize, chosen: Option<usize>, mission: Option<&smr_game::events::Mayor>) -> Vec<Row> {
+    let mut rows = vec![Row::Text(altitude(game, p, chosen))];
+    let trade = Trade::of(game, &game.with_works(p));
+    if !trade.gives.is_empty() {
+        rows.push(Row::Text("Supply".into()));
+        let mut row = Vec::new();
+        for (k, &(g, n)) in trade.gives.iter().enumerate() {
+            if k > 0 {
+                row.push(Bit::Text(" ".into()));
+            }
+            row.extend([Bit::Good(g), Bit::Text(n.to_string())]);
+        }
+        rows.push(Row::Icons(row, 22.));
+    }
+    let takes = |goods: &[usize]| goods.iter().map(|&g| Bit::Good(g)).collect::<Vec<_>>();
+    if !trade.takes.is_empty() {
+        rows.push(Row::Text("Demand".into()));
+        rows.push(Row::Icons(takes(&trade.takes), 22.));
+    }
+    // an industry of the city pointed at tells of itself
+    let own = (about != p).then(|| Trade::of(game, &[about]));
+    let turns = own.as_ref().map_or(&trade.turns, |o| &o.turns);
+    let row = match &own {
+        Some(o) if o.turns.is_empty() => {
+            if !o.takes.is_empty() {
+                rows.push(Row::Text(format!("{} Demands", game.producers[about].name)));
+            }
+            takes(&o.takes)
+        }
+        _ => {
+            if !turns.is_empty() {
+                rows.push(Row::Text(own.as_ref().map_or("Processes".to_string(), |_| format!("{} Processes", game.producers[about].name))));
+            }
+            let mut row = Vec::new();
+            for (k, &(from, to)) in turns.iter().enumerate() {
+                if k > 0 {
+                    row.push(Bit::Text(", ".into()));
+                }
+                row.extend([Bit::Good(from), Bit::Text("->".into()), Bit::Good(to)]);
+            }
+            row
+        }
+    };
+    if !row.is_empty() {
+        rows.push(Row::Icons(row, 22.));
+    }
+    if let Some(m) = mission {
+        rows.push(Row::Text("Mission".into()));
+        let left = (m.carloads as f32 - m.brought.first().copied().unwrap_or(0.0)).max(1.0).round();
+        rows.push(Row::Icons(vec![Bit::Text("Deliver ".into()), Bit::Good(m.good), Bit::Text(format!("{left}"))], 12.));
+    }
+    rows
 }
 
 const YELLOW: Color = Color::new(1.0, 1.0, 0.0, 1.0);
@@ -274,12 +408,37 @@ fn out_from(p: Vec2, panels: &[Rect], w: f32, h: f32) -> Vec2 {
     p
 }
 
-/// The places `list` over the map, or an arrow to them from the edge of the screen: the good's
-/// icon, the loads waiting there, who gives or takes it and how far it is from the middle of the
-/// screen (`middle` = the ground there).
-pub fn pointers(game: &Game, tex: &mut UiTex, eye: &Eye, list: &[Partner], panels: &[Rect], middle: Vec3) {
+/// A place over the map, or an arrow to it from the edge of the screen: the good's icon, the loads
+/// waiting there, who gives or takes it and how far it is from the middle of the screen.
+pub struct Pointer {
+    good: Option<usize>,
+    /// The corner of its square.
+    p: Vec2,
+    /// Which of the arrows it has.
+    way: Option<usize>,
+    waiting: Option<u32>,
+    lines: Vec<String>,
+}
+
+impl Pointer {
+    /// The y its lines begin at.
+    fn top(&self) -> f32 {
+        if matches!(self.way, Some(3..=5)) { self.p.y + ROOM - LINE * self.lines.len() as f32 } else { self.p.y + POINTER - ROOM }
+    }
+
+    /// What it covers of the screen: the icon, with its arrow if it has one, and the lines.
+    fn covers(&self) -> [Rect; 2] {
+        let icon = if self.way.is_some() { boxed(self.p) } else { Rect::new(self.p.x + ROOM, self.p.y + ROOM, ICON, ICON) };
+        let wide = self.lines.iter().map(|l| said(l, 12.0, Face::City)).fold(0.0, f32::max);
+        [icon, Rect::new(self.p.x + (POINTER - wide) * 0.5, self.top(), wide, LINE * self.lines.len() as f32)]
+    }
+}
+
+/// The pointers to the places `list` (`middle` = the ground in the middle of the screen).
+pub fn pointers(game: &Game, eye: &Eye, list: &[Partner], panels: &[Rect], middle: Vec3) -> Vec<Pointer> {
     let (w, h) = (screen_width(), screen_height());
     let right = eye.ahead.cross(Vec3::Z).normalize_or_zero();
+    let mut all = Vec::new();
     for (k, q) in list.iter().enumerate() {
         let at = Vec3::from(game.seen_at(q.place));
         let seen = eye.sees(at);
@@ -302,45 +461,8 @@ pub fn pointers(game: &Game, tex: &mut UiTex, eye: &Eye, list: &[Partner], panel
             p = keep(out_from(keep(p), panels, w, h)).round();
         }
         let way = away.then(|| arrow(if seen.is_none() { aim - vec2(w, h) * 0.5 } else { aim - p }));
-        // the icon, with an arrow beside it
-        match q.good {
-            Some(g) => {
-                if let Some(t) = tex.get(&game.world.goods[g].pictures.large) {
-                    draw_texture(&t, p.x + ROOM, p.y + ROOM, WHITE);
-                }
-            }
-            None => {
-                if let Some(t) = tex.get("CargoIcons64.tga") {
-                    draw_texture_ex(
-                        &t,
-                        p.x + ROOM,
-                        p.y + ROOM,
-                        WHITE,
-                        DrawTextureParams { source: Some(Rect::new(192.0, 128.0, 63.0, 63.0)), ..Default::default() },
-                    );
-                }
-            }
-        }
-        if let (Some(a), Some(t)) = (way, tex.get("arrows.dds")) {
-            let [x, y, aw, ah] = ARROWS[a];
-            let ax = [0.5, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.0][a] * (POINTER - aw);
-            let ay = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0][a] * (POINTER - ah);
-            draw_texture_ex(
-                &t,
-                (p.x + ax).round(),
-                (p.y + ay).round(),
-                WHITE,
-                DrawTextureParams { source: Some(Rect::new(x, y, aw, ah)), ..Default::default() },
-            );
-        }
         let place = &game.producers[q.place];
         let waiting = q.good.filter(|_| q.deal == Deal::Supplies).map(|g| place.available(g) as u32);
-        let color = if waiting == Some(0) { Color::new(0.753, 0.753, 0.753, 1.0) } else { WHITE };
-        if let Some(n) = waiting {
-            let n = n.to_string();
-            let half = said(&n, 22.0, Face::City) * 0.5;
-            city(&n, p.x + ROOM + ICON - half, p.y + ROOM + ICON - 7.0, 22.0, color);
-        }
         // from afar an industry in a city goes by the city's name
         let home = match place.owner {
             Owner::Industry(i) if away => game.world.industries[i].city,
@@ -363,9 +485,111 @@ pub fn pointers(game: &Game, tex: &mut UiTex, eye: &Eye, list: &[Partner], panel
                 format!("{} miles", grouped(miles))
             });
         }
-        let top = if matches!(way, Some(3..=5)) { p.y + ROOM - LINE * lines.len() as f32 } else { p.y + POINTER - ROOM };
-        for (k, l) in lines.iter().enumerate() {
-            city(l, p.x + POINTER * 0.5, top + LINE * k as f32 + 9.0, 12.0, color);
+        all.push(Pointer { good: q.good, p, way, waiting, lines });
+    }
+    all
+}
+
+pub fn draw_pointers(game: &Game, tex: &mut UiTex, all: &[Pointer]) {
+    for q in all {
+        let p = q.p;
+        // the icon, with an arrow beside it
+        match q.good {
+            Some(g) => {
+                if let Some(t) = tex.get(&game.world.goods[g].pictures.large) {
+                    draw_texture(&t, p.x + ROOM, p.y + ROOM, WHITE);
+                }
+            }
+            None => {
+                if let Some(t) = tex.get("CargoIcons64.tga") {
+                    draw_texture_ex(
+                        &t,
+                        p.x + ROOM,
+                        p.y + ROOM,
+                        WHITE,
+                        DrawTextureParams { source: Some(Rect::new(192.0, 128.0, 63.0, 63.0)), ..Default::default() },
+                    );
+                }
+            }
+        }
+        if let (Some(a), Some(t)) = (q.way, tex.get("arrows.dds")) {
+            let [x, y, aw, ah] = ARROWS[a];
+            let ax = [0.5, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.0][a] * (POINTER - aw);
+            let ay = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0][a] * (POINTER - ah);
+            draw_texture_ex(
+                &t,
+                (p.x + ax).round(),
+                (p.y + ay).round(),
+                WHITE,
+                DrawTextureParams { source: Some(Rect::new(x, y, aw, ah)), ..Default::default() },
+            );
+        }
+        let color = if q.waiting == Some(0) { Color::new(0.753, 0.753, 0.753, 1.0) } else { WHITE };
+        if let Some(n) = q.waiting {
+            let n = n.to_string();
+            let half = said(&n, 22.0, Face::City) * 0.5;
+            city(&n, p.x + ROOM + ICON - half, p.y + ROOM + ICON - 7.0, 22.0, color);
+        }
+        for (k, l) in q.lines.iter().enumerate() {
+            city(l, p.x + POINTER * 0.5, q.top() + LINE * k as f32 + 9.0, 12.0, color);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_follow_the_site_in_pixels_even_at_the_bottom() {
+        let screen = vec2(2400., 1920.);
+        for y in [50., 900., 1800.] {
+            let r = place(vec2(500., y), vec2(110., 30.), screen, &[], &[]).unwrap();
+            assert_eq!((r.x + r.w / 2., r.y - y), (500., 8.));
+        }
+    }
+
+    #[test]
+    fn crowded_sites_avoid_details_and_screen_edges() {
+        let screen = vec2(800., 600.);
+        let mut used = vec![Rect::new(0., 0., 200., 50.)];
+        for (site, size) in [(vec2(110., 55.), vec2(200., 170.)), (vec2(175., 65.), vec2(130., 30.)), (vec2(790., 590.), vec2(140., 30.))] {
+            used.push(Rect::new(site.x - 4., site.y - 4., 8., 8.));
+            let r = place(site, size, screen, &used, &[]).unwrap();
+            assert!(r.x >= 0. && r.y >= 0. && r.right() <= screen.x && r.bottom() <= screen.y);
+            assert!(used.iter().all(|other| !r.overlaps(other)));
+            used.push(r);
+        }
+        assert!(place(screen * 0.5, vec2(120., 30.), screen, &[Rect::new(0., 0., 800., 600.)], &[]).is_none());
+    }
+
+    #[test]
+    fn names_give_way_to_a_pointer() {
+        let screen = vec2(1280., 720.);
+        // over a city at (400, 300); another one stands right beside it
+        let mut q = Pointer { good: Some(0), p: vec2(348., 248.), way: None, waiting: Some(2), lines: Vec::new() };
+        let [icon, _] = q.covers();
+        assert_eq!((icon.point(), icon.size()), (vec2(368., 268.), vec2(64., 64.)));
+        let name = place(vec2(420., 290.), vec2(110., 28.), screen, &q.covers(), &[]).unwrap();
+        assert!(!name.overlaps(&icon) && name.center().distance(vec2(420., 290.)) < 100.);
+        // the arrow at the edge of the screen counts too
+        q.way = Some(2);
+        assert_eq!(q.covers()[0], boxed(q.p));
+        assert_eq!(q.top(), q.p.y + POINTER - ROOM);
+        (q.way, q.lines) = (Some(4), vec![String::new(); 3]);
+        assert_eq!(q.top(), q.p.y + ROOM - 3. * LINE);
+    }
+
+    #[test]
+    fn maximum_zoom_cluster_keeps_all_names_and_anchors_clear() {
+        let screen = vec2(1280., 720.);
+        let sites: Vec<_> = (0..52).map(|n| Rect::new(130. + (n % 8) as f32 * 12., 390. + (n / 8) as f32 * 12., 8., 8.)).collect();
+        let mut used = vec![Rect::new(0., 502., 375., 218.), Rect::new(746., 0., 534., 42.)];
+        for site in &sites {
+            let r = place(vec2(site.x + 4., site.y + 4.), vec2(132., 24.), screen, &used, &sites).unwrap();
+            assert!(used.iter().chain(&sites).all(|other| !r.overlaps(other)));
+            assert!(r.x >= 0. && r.y >= 0. && r.right() <= screen.x && r.bottom() <= screen.y);
+            used.push(r);
         }
     }
 }

@@ -4,6 +4,7 @@
 use crate::cities::Lcg;
 use crate::terrain_mat::MATERIALS;
 use crate::world::{GRID, SPACING, World};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// What sets one game's map apart from another of the same scenario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -31,18 +32,48 @@ pub struct Layout {
     /// may stand beyond its edge, where the camera does not go.
     #[serde(default)]
     pub on_map: bool,
+    /// Older saves rebuild their stations and industries around the original New Jersey site.
+    #[serde(default)]
+    pub manhattan: bool,
+    /// Rebuild pre-audit saves with their original city sites and generated towns.
+    #[serde(default)]
+    pub regional: bool,
 }
 
 impl Layout {
+    /// New games can use the scenario coordinates or the geographic corrections.
+    /// Keep the two historical save flags independent when loading existing games.
+    pub fn has_enhanced_sites(folder: &str) -> bool {
+        !folder.eq_ignore_ascii_case("Tutorial") && crate::geography::region(folder).is_some()
+    }
+
+    pub fn with_enhanced_sites(mut self, folder: &str, enhanced: bool) -> Self {
+        let enabled = enhanced && !self.land && !self.cities && Self::has_enhanced_sites(folder);
+        self.regional = enabled;
+        self.manhattan = enabled;
+        self
+    }
+
     /// What a save that does not say was played on.
     pub fn old() -> Self {
-        Self { exact: false, apart: false, last_try: false, on_map: false, ..Self::default() }
+        Self { exact: false, apart: false, last_try: false, on_map: false, manhattan: false, regional: false, ..Self::default() }
     }
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true, last_try: true, on_map: true }
+        Self {
+            seed: 1830,
+            land: false,
+            cities: false,
+            size: 0,
+            exact: true,
+            apart: true,
+            last_try: true,
+            on_map: true,
+            manhattan: false,
+            regional: false,
+        }
     }
 }
 
@@ -458,12 +489,15 @@ impl Land<'_> {
 /// the original with random places: cities in file order, each 3 000 from
 /// the others (measured outside 100 · level + 300), less the longer it takes, 900 from water and on
 /// ground neither high nor steep.
-pub fn randomize_cities(world: &mut World, rng: &mut Lcg) {
+pub fn randomize_cities(world: &mut World, rng: &mut Lcg, stop: &AtomicBool) {
     let shore = crate::industries::shore_distance(world, world.layout.exact);
     let mut done: Vec<([f32; 2], f32)> = Vec::new();
     for c in 0..world.cities.len() {
         // the original would look forever on a map without room; the city then keeps its place
         'look: for round in 0..2_000 {
+            if stop.load(Relaxed) {
+                return;
+            }
             for tries in 1..=4_000 {
                 let (x, y) = (below(rng, 301), below(rng, 301));
                 let apart = (3000.0 - (tries + round / 20) as f32 * 0.5).max(1500.0);
@@ -531,6 +565,38 @@ mod tests {
             assert_ne!(w.cities[0].pos, old.cities[0].pos);
             assert!(w.source == load(layout).source, "the same seed gives the same land");
         }
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn only_saves_with_other_city_sites_are_closed_to_older_versions() {
+        use crate::game::Game;
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("smr-city-sites-{}.json", std::process::id()));
+        let plain = Layout::default();
+        let enhanced = plain.with_enhanced_sites("US_East", true);
+        // the two flags apart are those of games between the first correction and the audit
+        for (layout, version) in [(plain, 2), (enhanced, 3), (Layout { manhattan: true, ..plain }, 3)] {
+            let world = World::load_layout(&install, "US_East", layout).unwrap();
+            Game::new(world.clone()).save_game(&path).unwrap();
+            let mut save: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(save["version"], version);
+            // saved as version 2 before it was told apart: opens too
+            for version in [version, 2] {
+                save["version"] = version.into();
+                std::fs::write(&path, save.to_string()).unwrap();
+                assert_eq!(Game::bad_save(&path), None);
+                assert_eq!(Game::saved_map(&install, &path).unwrap().1, layout);
+                assert_eq!(Game::load_game(world.clone(), &path).unwrap().world.layout, layout);
+            }
+            save["version"] = 4.into();
+            std::fs::write(&path, save.to_string()).unwrap();
+            assert_eq!(Game::bad_save(&path), Some("The file version is invalid."));
+        }
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
