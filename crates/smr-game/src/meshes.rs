@@ -648,7 +648,12 @@ impl Shade {
         let (mut order, mut late) = (Vec::new(), Vec::new());
         for d in &all {
             let far = d.at.transform_point3((d.model.min + d.model.max) * 0.5).distance_squared(eye);
-            for p in d.model.parts.iter().filter(|p| d.solid(p) > 0.01 && which(d.solid(p)) && (windows.is_none() || p.surface.plain.is_some_and(|l| l.fixed))) {
+            for p in d
+                .model
+                .parts
+                .iter()
+                .filter(|p| d.solid(p) > 0.01 && which(d.solid(p)) && (windows.is_none() || p.surface.plain.is_some_and(|l| l.fixed)))
+            {
                 if p.surface.late { late.push((far, d, p)) } else { order.push((d, p)) }
             }
         }

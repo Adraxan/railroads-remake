@@ -3,8 +3,8 @@
 
 mod atmosphere;
 mod finder;
-mod headless;
 mod glass;
+mod headless;
 mod headlights;
 mod map_preview;
 mod menu;
@@ -62,9 +62,9 @@ mod monkey;
 mod naming;
 mod nowui;
 mod pace;
-mod period;
 mod paper;
 mod perf;
+mod period;
 mod pointer;
 mod popmenu;
 mod quit;
@@ -76,6 +76,7 @@ mod saves;
 mod screen;
 mod script;
 mod slide;
+mod streets;
 mod tips;
 mod toolui;
 mod tradeui;
@@ -1213,6 +1214,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut optics = optics::Lens::default();
     let mut atmosphere = atmosphere::Sky::default();
     let mut headlights: Option<Option<headlights::Headlights>> = None;
+    let mut streets: Option<Option<streets::Streets>> = None;
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
     let mut plan_ground: (u64, Option<smr_game::earthworks::Rect>, f64) = (plan_key(&[]), None, 0.0);
@@ -3810,22 +3812,30 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // lights go over the dark of the night, behind whatever stands before them
         if opts.lamps && atmosphere.night() > 0.0 {
             headlights::behind(&camera, || {
-            if let Some(m) = &models {
-                if let Some((_, Some(city))) = m.buildings.as_ref().filter(|_| !m.bare && !m.faded) {
-                    city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(game.calendar.year as i32));
+                if let Some(m) = &models {
+                    if let Some((version, Some(city))) = m.buildings.as_ref().filter(|_| !m.bare && !m.faded) {
+                        let year = game.calendar.year as i32;
+                        let [r, g, b] = period::streets(year, usize::MAX).color.map(|c| streets::WALLS * c * atmosphere.night());
+                        city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(year), [r, g, b, streets::UP]);
+                        let all = streets.get_or_insert_with(|| streets::Streets::new().map_err(|e| eprintln!("streets: {e:#}")).ok());
+                        if let Some(s) = all {
+                            // (the ground changes with the track, and lamps by and by)
+                            s.light(*version as u64 ^ m.town.rotate_left(7) ^ ((year / 5) as u64) << 40, &m.houses, &game.world, year);
+                            s.draw(&camera, period::streets(year, usize::MAX).color, atmosphere.night());
+                        }
+                    }
+                    let signals = period::signals(game.calendar.year as i32) * atmosphere.night();
+                    m.draw_signals(matrix, &small, signals);
+                    m.draw_car_windows(matrix, period::cars(game.calendar.year as i32).map(|c| c * atmosphere.night()));
+                    if headlights.is_none() {
+                        headlights = Some(headlights::Headlights::new().map_err(|e| eprintln!("headlights: {e:#}")).ok());
+                    }
+                    if let Some(Some(h)) = &headlights {
+                        h.draw(&m.lamps, &game.world, &camera, atmosphere.night());
+                        let lenses: Vec<_> = m.signals(&small).flat_map(|(_, at, lights)| headlights::Lens::of(at, lights)).collect();
+                        h.draw_signals(&lenses, &camera, signals);
+                    }
                 }
-                let signals = period::signals(game.calendar.year as i32) * atmosphere.night();
-                m.draw_signals(matrix, &small, signals);
-                m.draw_car_windows(matrix, period::cars(game.calendar.year as i32).map(|c| c * atmosphere.night()));
-                if headlights.is_none() {
-                    headlights = Some(headlights::Headlights::new().map_err(|e| eprintln!("headlights: {e:#}")).ok());
-                }
-                if let Some(Some(h)) = &headlights {
-                    h.draw(&m.lamps, &game.world, &camera, atmosphere.night());
-                    let lenses: Vec<_> = m.signals(&small).flat_map(|(_, at, lights)| headlights::Lens::of(at, lights)).collect();
-                    h.draw_signals(&lenses, &camera, signals);
-                }
-            }
             });
         }
         // what the painting window covers does not see the mouse

@@ -1156,7 +1156,15 @@ fn key_cap(r: Rect, label: &str, size: f32, face: Face, row: f32) {
     // (the line's middle in the button's; larger letters stand lower in theirs)
     let low = if size > 14.0 { 2.0 } else { 0.0 };
     let y = r.y + ((r.h + 7.0) * 0.5).floor() + low + if row == 2.0 { 1.0 } else { 0.0 };
-    dropped(label, x, y, size, face, if on { Color::from_rgba(26, 26, 26, 255) } else { Color::from_rgba(90, 90, 90, 255) }, crate::glass::steel(WHITE));
+    dropped(
+        label,
+        x,
+        y,
+        size,
+        face,
+        if on { Color::from_rgba(26, 26, 26, 255) } else { Color::from_rgba(90, 90, 90, 255) },
+        crate::glass::steel(WHITE),
+    );
 }
 
 /// The theme's check box with its label; `r` = where a click counts, the box 16 px at its left.
@@ -1249,7 +1257,14 @@ fn rolled(tex: &mut UiTex, bar: Bar, notch: usize, area: Rect, at: usize, mouse:
             }
         }
         if let Some(t) = tex.tga("mscroll_grip_v.tga") {
-            nine(&t, cell(state(grip_at), 0.0, t.width() / 4.0, t.height()), grip_at, [3.0, 2.0, 3.0, 4.0], Fill::Stretch, crate::glass::steel(WHITE));
+            nine(
+                &t,
+                cell(state(grip_at), 0.0, t.width() / 4.0, t.height()),
+                grip_at,
+                [3.0, 2.0, 3.0, 4.0],
+                Fill::Stretch,
+                crate::glass::steel(WHITE),
+            );
         }
     } else {
         if let Some(t) = tex.tga("scrolltrack.tga") {

@@ -1,0 +1,44 @@
+# Nights, signals and smoked glass
+
+What this version adds to Extended. All of it is only for the eye: the rules, the saves and the simulation are untouched, and with the
+options off the game looks as before.
+
+| What | Where to turn it on |
+|---|---|
+| Moonlit nights | **Options → Atmosphere**: choose night, or a day of 3, 10 or 30 minutes; **Dynamic Lighting** |
+| Lit windows, light in the streets, headlights, lamps in the cars, shining signals | **Options → Atmosphere → Town Lights** |
+| Report pages of dark glass that show the map | **Smoked Glass** in the options |
+
+## Light follows the year
+
+Everything that shines is looked up by the year of the game and the continent of the map, in
+[`period.rs`](../crates/smr-game/src/period.rs). It works on every map and with engines and maps of mods.
+
+| Years | Towns | Trains |
+|---|---|---|
+| to 1850 | few dim windows, candles and oil; hardly a lamp in the streets | a lantern; oil lamps in the cars |
+| 1850 to 1890 | more windows, warm gas light in front of the houses, villages some years behind | Europe: small oil lamps to be seen by. America: one large oil lamp with a mirror. Gas in the cars from the seventies |
+| 1890 to 1930 | brighter gas and the first electric light | electric headlights, first in America; electric light in the cars after 1900 |
+| from 1930 | nearly all electric, whiter and farther | sealed beams from the fifties; three lamps in Europe |
+
+An old engine that still runs is given newer lamps after some twenty years. The dates are rounded, and where nothing certain was found the
+gentler light was chosen.
+
+## How it is drawn
+
+- **Windows.** The masks of what mirrors on a building are black but for its panes, so they tell where light can come from. Every window
+  gets a number of its own there, by which some are lit and others dark ([`panes.rs`](../crates/smr-game/src/panes.rs)).
+- **Streets.** Every town has one small picture of the light in front of its houses, seen from above, that is laid on the ground
+  ([`streets.rs`](../crates/smr-game/src/streets.rs)). Nothing gets through a wall, and a slope beyond the houses stays dark.
+- **Signals.** Red while a train is in the block, green when it is free, as before. Their lenses shine after dark, with a faint glow
+  ([`headlights.rs`](../crates/smr-game/src/headlights.rs)).
+- **Glass.** As much of the map is seen through the pages at night as by day; they only get a little darker
+  ([`glass.rs`](../crates/smr-game/src/glass.rs)).
+
+No file of the original game is changed or included, and no picture was added: all of it is worked out while the game runs.
+
+## How this was made
+
+The code of these additions was written by Claude, an AI by Anthropic. The direction, the artistic choices and the play testing are by
+adrax. Dynamic lighting, weather and optics are by Kevin Hallmark
+([pull request 123](https://github.com/gluchy1/railroads-remake/pull/123)), the remake itself is by gluchy1 and its contributors.

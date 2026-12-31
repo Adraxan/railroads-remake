@@ -1,5 +1,5 @@
-//! The report pages as smoked glass (ours, an option): the map is seen through them, less of it and
-//! darker the later in the day. Light plates become dark ones, dark letters light ones; pictures,
+//! The report pages as smoked glass (ours, an option): the map is seen through them at all times
+//! alike, and they get a little darker at night. Light plates become dark ones, dark letters light ones; pictures,
 //! faces and the colours of the railroads stay. The metal is as grey as the original's (217 215 214).
 
 use macroquad::prelude::*;
@@ -16,8 +16,13 @@ pub fn on() -> bool {
     NIGHT.get().is_some()
 }
 
-fn mixed(a: [f32; 4], b: [f32; 4], t: f32) -> Color {
-    let [r, g, b, a] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+/// How far the glass goes from the day's colour `a` to the darkest, `b`, at night.
+const DARKER: f32 = 0.25;
+
+/// As much of the map is seen at night as by day: only the colour changes.
+fn mixed(a: [f32; 4], b: [f32; 4], night: f32) -> Color {
+    let [r, g, b] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * DARKER * night);
+    let a = a[3];
     Color::new(r, g, b, a)
 }
 
@@ -34,8 +39,12 @@ pub fn metal(name: &str, tint: Color) -> Color {
         // the columns the plates stand in
         "panel_dark.tga" => ([0.24, 0.237, 0.234, 0.3], [0.1, 0.099, 0.098, 0.34]),
         // the plates themselves
-        "panel_bevel.tga" | "panel_clean.tga" | "report/competition/CS_light_frame.tga" => ([0.29, 0.287, 0.284, 0.46], [0.15, 0.148, 0.146, 0.56]),
-        "report/competition/CS_dark_plate.tga" | "report/competition/CS_darker_plate.tga" => ([0.27, 0.267, 0.264, 0.4], [0.15, 0.148, 0.146, 0.44]),
+        "panel_bevel.tga" | "panel_clean.tga" | "report/competition/CS_light_frame.tga" => {
+            ([0.29, 0.287, 0.284, 0.46], [0.15, 0.148, 0.146, 0.56])
+        }
+        "report/competition/CS_dark_plate.tga" | "report/competition/CS_darker_plate.tga" => {
+            ([0.27, 0.267, 0.264, 0.4], [0.15, 0.148, 0.146, 0.44])
+        }
         "panel_bevel_highlighted.tga" | "panel_button.tga" => ([0.4, 0.396, 0.392, 0.58], [0.24, 0.237, 0.234, 0.62]),
         // the field under a train's buttons, and the lines between the rows
         "panel_color.tga" => ([0.72, 0.72, 0.72, 0.8], [0.52, 0.52, 0.52, 0.8]),
@@ -72,7 +81,9 @@ pub fn head(tint: Color) -> Color {
 /// White paper: a veil that keeps the map from the letters.
 pub fn paper(c: Color) -> Color {
     let light = (c.r + c.g + c.b) / 3.0;
-    NIGHT.get().map_or(c, |n| if light > 0.98 { mixed([0.075, 0.074, 0.073, 0.44], [0.03, 0.03, 0.029, 0.46], n) } else { Color::new(1.0, 1.0, 1.0, 0.035) })
+    NIGHT.get().map_or(c, |n| {
+        if light > 0.98 { mixed([0.075, 0.074, 0.073, 0.44], [0.03, 0.03, 0.029, 0.46], n) } else { Color::new(1.0, 1.0, 1.0, 0.035) }
+    })
 }
 
 /// Letters: the dark ones light, a little less so at night.
@@ -80,7 +91,7 @@ pub fn ink(c: Color) -> Color {
     let Some(night) = NIGHT.get() else { return c };
     let light = 0.3 * c.r + 0.59 * c.g + 0.11 * c.b;
     if c.r.max(c.g).max(c.b) < 0.2 {
-        let v = 0.95 - 0.1 * night;
+        let v = 0.95 - 0.04 * night;
         return Color::new(v, v, v * 0.985, c.a);
     }
     // the colour of a railroad, bright enough on dark
@@ -91,4 +102,23 @@ pub fn ink(c: Color) -> Color {
 /// What lies under the letters: light no more.
 pub fn shade(c: Color) -> Color {
     if on() { Color::new(0.0, 0.0, 0.0, 0.8 * c.a) } else { c }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_glass_is_as_clear_at_night_and_a_little_darker() {
+        let at = |night| {
+            set(Some(night));
+            let all = (metal("panel_bevel.tga", WHITE), paper(WHITE));
+            set(None);
+            all
+        };
+        let (day, night) = (at(0.0), at(1.0));
+        assert_eq!((day.0.a, day.1.a), (night.0.a, night.1.a));
+        assert!(night.0.r < day.0.r && night.0.r > 0.8 * day.0.r);
+        assert_eq!(metal("panel_bevel.tga", WHITE), WHITE);
+    }
 }

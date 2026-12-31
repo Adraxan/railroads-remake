@@ -5,7 +5,8 @@
   </picture>
 </p>
 
-> This is the `next` branch with Extended. Classic is on [`main`](../../tree/main).
+> A version of [**railroads-re**](https://github.com/gluchy1/railroads-remake) Extended with lit nights, shining signals and report pages of
+> smoked glass, true to the year of the game: [**what is new**](docs/night.md). The downloads below are those of the original project.
 
 **railroads-re** is an open-source remake of Sid Meier's Railroads! (2006) by Firaxis Games, written in Rust. It runs on Windows,
 macOS and Linux and needs the files of the original game.

@@ -623,6 +623,7 @@ varying vec4 col;
 varying vec3 hilight;
 varying vec3 nrm;
 varying vec3 at;
+varying float high;
 vec3 turned(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 void main() {
     vec4 q = normalize(vec4(floor(i_turned.xy / 4096.0), mod(i_turned.xy, 4096.0)).xzyw / 2047.0 - 1.0);
@@ -633,6 +634,7 @@ void main() {
     // the inverse of its scale goes for the normals
     nrm = normalize(turned(q, facing(place.w) / size));
     at = w;
+    high = w.z - i_at.z;
     col = vec4(colour(look.z), look.w);
     hilight = vec3(0.0);
     house = fract(sin(dot(floor(i_at.xy), vec2(12.9898, 78.233))) * 43758.5453);
@@ -663,11 +665,21 @@ uniform float solid;
 uniform float night;
 uniform vec4 glim;
 uniform vec4 bright;
+uniform vec4 street;
+varying float high;
 flat varying float house;
 void main() {
     if (mode > 1.5) {
         // the light of its windows alone, see panes.rs
         vec4 e = texture2D(EnvMask, uv);
+        // The number of a window is read as it is: mixed with the next one's it would be nobody's,
+        // and another one with every move of the camera.
+        vec2 dots = vec2(textureSize(EnvMask, 0));
+        vec2 dx = dFdx(uv) * dots;
+        vec2 dy = dFdy(uv) * dots;
+        float small = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1.0));
+        int level = int(min(small, 4.0));
+        e.a = texelFetch(EnvMask, ivec2(fract(uv) * vec2(textureSize(EnvMask, level))), level).a;
         // walls that repeat a picture, and the sides of a house, have other windows lit each
         vec2 again = floor(uv);
         vec3 faces = floor(normalize(nrm) * 1.5 + 0.5);
@@ -677,7 +689,15 @@ void main() {
         float wall = textureLod(EnvMask, uv, 3.6).r;
         float kind = fract(own * 17.0 + house * 3.0);
         vec3 c = bright.a * mix(glim.rgb, bright.rgb, kind) * (0.65 + 0.35 * fract(kind * 9.0));
-        frag = vec4(c * lit * (0.95 * pane + 0.5 * wall), 1.0);
+        // windows smaller than a dot of the screen give the light of all of them together
+        float far = smoothstep(2.2, 4.2, small);
+        lit = mix(lit, night * glim.a, far);
+        c = mix(c, bright.a * 0.82 * mix(glim.rgb, bright.rgb, 0.5), far);
+        // the lamps of the street reach the foot of the walls, here more and there less
+        float some = 0.6 + 0.4 * sin(at.x * 0.043 + house * 6.0) * sin(at.y * 0.043 + house * 9.0);
+        float foot = exp(-max(high, 0.0) / street.a) * some * (1.0 - 0.6 * abs(normalize(nrm).z));
+        vec3 wet = texture2D(tex0, uv).rgb * col.rgb * street.rgb * foot;
+        frag = vec4(c * lit * (0.95 * pane + 0.5 * wall) + wet, 1.0);
         return;
     }
     vec4 t = weights.x * texture2D(tex0, uv);
@@ -740,6 +760,8 @@ struct InstUniforms {
     chosen: f32,
     night: f32,
     windows: [[f32; 4]; 2],
+    /// The light of the streets, and how high up the walls it goes.
+    street: [f32; 4],
 }
 
 struct InstDraw {
@@ -858,6 +880,7 @@ fn instancing() -> Option<[Line; 4]> {
         mq::UniformDesc::new("night", mq::UniformType::Float1),
         mq::UniformDesc::new("glim", mq::UniformType::Float4),
         mq::UniformDesc::new("bright", mq::UniformType::Float4),
+        mq::UniformDesc::new("street", mq::UniformType::Float4),
     ];
     let over = mq::BlendState::new(
         mq::Equation::Add,
@@ -990,8 +1013,8 @@ impl Instanced {
 
     /// The light of its windows, added to the picture: `night` of 0 to 1, and what they are like
     /// (the darkest with the part that is lit, the lightest with how bright they are).
-    pub fn draw_lit(&self, view_proj: Mat4, eye: Vec3, night: f32, windows: [[f32; 4]; 2]) {
-        self.pass(view_proj, eye, 3, 1.0, None, (night, windows));
+    pub fn draw_lit(&self, view_proj: Mat4, eye: Vec3, night: f32, windows: [[f32; 4]; 2], street: [f32; 4]) {
+        self.pass(view_proj, eye, 3, 1.0, None, (night, windows, street));
     }
 
     /// The same of some cities, by their numbers.
@@ -1006,10 +1029,18 @@ impl Instanced {
     }
 
     fn draw_pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>) {
-        self.pass(view_proj, eye, pipeline, solid, of, (0.0, Default::default()));
+        self.pass(view_proj, eye, pipeline, solid, of, (0.0, Default::default(), [0.0, 0.0, 0.0, 1.0]));
     }
 
-    fn pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>, (night, windows): (f32, [[f32; 4]; 2])) {
+    fn pass(
+        &self,
+        view_proj: Mat4,
+        eye: Vec3,
+        pipeline: usize,
+        solid: f32,
+        of: Option<&[bool]>,
+        (night, windows, street): (f32, [[f32; 4]; 2], [f32; 4]),
+    ) {
         let mut seen = self.seen.borrow_mut();
         if of.is_some() || seen.view != Some(view_proj) {
             let frustum = crate::frustum::Frustum::new(view_proj);
@@ -1035,6 +1066,7 @@ impl Instanced {
                     chosen: self.chosen.map_or(-1.0, |c| c as f32),
                     night,
                     windows,
+                    street,
                 });
                 pen.draw(d.far.as_ref().filter(|_| crate::far::out()).unwrap_or(&d.mesh), seen.counts[d.group]);
             }

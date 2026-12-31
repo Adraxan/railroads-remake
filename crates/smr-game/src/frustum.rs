@@ -63,6 +63,12 @@ impl Solid {
         around(self.points.iter().map(|&p| root.transform_point3(p)))
     }
 
+    /// The ground it stands on, as a box turned with it: its corners, one after another.
+    pub fn plot(&self, root: Mat4) -> [Vec2; 4] {
+        let (lo, hi) = if self.points.is_empty() { Default::default() } else { around(self.points.iter().copied()) };
+        [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)].map(|(x, y)| root.transform_point3(vec3(x, y, 0.0)).truncate())
+    }
+
     /// The same as [`meets`] with the box along the map's axes, however the building is turned
     /// (houses).
     pub fn met(&self, root: Mat4, o: Vec3, d: Vec3) -> Option<f32> {

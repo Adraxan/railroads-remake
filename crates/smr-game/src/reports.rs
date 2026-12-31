@@ -115,7 +115,11 @@ fn place(s: &str, x: f32, y: f32, size: f32, face: Face, at: At) -> (f32, f32) {
 /// `s` with its middle line at `y`; the theme's dark letters stand on metal with a light shadow.
 pub fn put(s: &str, x: f32, y: f32, size: f32, face: Face, color: Color, at: At) {
     let (x, y) = place(s, x, y, size, face, at);
-    if color == INK && !face.of_charts() { ui::dropped(s, x, y, size, face, glass::ink(color), glass::shade(WHITE)) } else { say(s, x, y, size, face, glass::ink(color)) }
+    if color == INK && !face.of_charts() {
+        ui::dropped(s, x, y, size, face, glass::ink(color), glass::shade(WHITE))
+    } else {
+        say(s, x, y, size, face, glass::ink(color))
+    }
 }
 
 /// The same in the font with the wide shadow, light under dark letters.
@@ -199,7 +203,14 @@ pub fn dark(tex: &mut UiTex, r: Rect) {
 fn entry(tex: &mut UiTex, r: Rect, state: usize) {
     if let Some(t) = tex.tga("panel_button.tga") {
         let h = t.height() / 3.0;
-        nine(&t, Rect::new(0.0, state as f32 * h, t.width(), h), r, [if state == 0 { 3.0 } else { 2.0 }; 4], Fill::Stretch, glass::metal("panel_button.tga", WHITE));
+        nine(
+            &t,
+            Rect::new(0.0, state as f32 * h, t.width(), h),
+            r,
+            [if state == 0 { 3.0 } else { 2.0 }; 4],
+            Fill::Stretch,
+            glass::metal("panel_button.tga", WHITE),
+        );
     }
 }
 
@@ -684,7 +695,14 @@ impl Reports {
             };
             if let Some(s) = &strip {
                 let h = s.height() / 8.0;
-                nine(s, Rect::new(0.0, row * h, s.width(), h), r, [6.0, 6.0, 31.0, 5.0], Fill::Stretch, glass::metal("button_tab.tga", WHITE));
+                nine(
+                    s,
+                    Rect::new(0.0, row * h, s.width(), h),
+                    r,
+                    [6.0, 6.0, 31.0, 5.0],
+                    Fill::Stretch,
+                    glass::metal("button_tab.tga", WHITE),
+                );
             }
             let (ink, shade) = if t == open { (glass::ink(INK), glass::shade(WHITE)) } else { (WHITE, ui::SHADE) };
             let left = ui::middle(name, S, Face::Normal, r.x + 4.0, r.w - 33.0);

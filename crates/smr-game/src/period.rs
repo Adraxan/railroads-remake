@@ -1,5 +1,5 @@
 //! What gave light in which year: the lamps of the trains and the windows of the towns. The years
-//! and where they are from: `HISTORY.md` of this version.
+//! and what is known of them: `docs/night.md`.
 
 /// The lamps an engine has in front.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -60,6 +60,40 @@ pub fn windows(year: i32) -> [[f32; 4]; 2] {
     std::array::from_fn(|i| std::array::from_fn(|j| a.1[i][j] + (b.1[i][j] - a.1[i][j]) * t))
 }
 
+/// The light in the streets of a town: that of its lamps and what falls out of the windows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Streets {
+    pub color: [f32; 3],
+    /// The part of the places in front of the houses that have light.
+    pub share: f32,
+    /// How far it goes.
+    pub reach: f32,
+}
+
+/// Oil and a few gas lamps at first (Berlin has gas since 1826), gas in every town by and by,
+/// electric light from the eighties on, first where many live.
+pub fn streets(year: i32, houses: usize) -> Streets {
+    const YEARS: [(i32, [f32; 5]); 6] = [
+        (1828, [0.2, 0.1, 0.035, 0.1, 60.0]),
+        (1850, [0.26, 0.145, 0.055, 0.22, 72.0]),
+        (1880, [0.33, 0.2, 0.085, 0.36, 85.0]),
+        (1910, [0.4, 0.27, 0.135, 0.5, 100.0]),
+        (1935, [0.46, 0.34, 0.2, 0.62, 115.0]),
+        (1970, [0.52, 0.42, 0.28, 0.72, 125.0]),
+    ];
+    // a village is some years behind a city
+    let year = year - (20.0 * (1.0 - houses as f32 / 40.0).clamp(0.0, 1.0)) as i32;
+    let k = YEARS.iter().position(|y| y.0 > year).unwrap_or(YEARS.len());
+    let [r, g, b, share, reach] = match (k.checked_sub(1).map(|k| YEARS[k]), YEARS.get(k)) {
+        (Some(a), Some(b)) => {
+            let t = (year - a.0) as f32 / (b.0 - a.0) as f32;
+            std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t)
+        }
+        _ => YEARS[k.min(YEARS.len() - 1)].1,
+    };
+    Streets { color: [r, g, b], share, reach }
+}
+
 /// How bright the lenses of signals are at night: an oil lamp behind coloured glass, electric from
 /// about 1905 on.
 pub fn signals(year: i32) -> f32 {
@@ -90,9 +124,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn streets_get_more_light_and_cities_first() {
+        let all: Vec<Streets> = [1700, 1828, 1869, 1900, 1930, 1981].map(|y| streets(y, 100)).to_vec();
+        assert!(all.windows(2).all(|w| w[0].share <= w[1].share && w[0].color[1] <= w[1].color[1] && w[0].reach <= w[1].reach), "{all:?}");
+        assert!(streets(1869, 5).share < streets(1869, 100).share);
+    }
+
+    #[test]
     fn cars_get_brighter_and_whiter() {
         let c = [1828, 1869, 1900, 1930, 1981].map(cars);
-        assert!(c.windows(2).all(|w| w[0].iter().sum::<f32>() < w[1].iter().sum::<f32>() && w[0][2] / w[0][0] < w[1][2] / w[1][0]), "{c:?}");
+        assert!(
+            c.windows(2).all(|w| w[0].iter().sum::<f32>() < w[1].iter().sum::<f32>() && w[0][2] / w[0][0] < w[1][2] / w[1][0]),
+            "{c:?}"
+        );
     }
 
     #[test]

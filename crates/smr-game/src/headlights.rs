@@ -120,14 +120,17 @@ impl Headlights {
         let frustum = smr_game::frustum::Frustum::new(camera.matrix());
         self.glow.set_uniform("ground", 0.0f32);
         gl_use_material(&self.glow);
-        for l in all.iter().filter(|l| frustum.sees_sphere(l.at, 40.0)) {
-            let to = (camera.position - l.at).normalize_or_zero();
+        for l in all.iter().filter(|l| frustum.sees_sphere(l.at, 80.0)) {
+            let to = camera.position - l.at;
+            // from far away it is still a point of light
+            let size = (to.length() * 0.011).clamp(30.0, 75.0);
+            let to = to.normalize_or_zero();
             let facing = to.dot(l.ahead).max(0.0).sqrt();
             let c = if l.go { [0.16, 0.85, 0.42] } else { [1.0, 0.15, 0.07] };
             let color = Color::new(c[0], c[1], c[2], 0.55 * strength * facing);
             let right = to.cross(Vec3::Z).normalize_or_zero();
             let up = right.cross(to);
-            let corner = |x: f32, y: f32| Vertex::new2(l.at + to * 3.0 + (right * x + up * y) * 30.0, vec2(x, y), color);
+            let corner = |x: f32, y: f32| Vertex::new2(l.at + to * 3.0 + (right * x + up * y) * size, vec2(x, y), color);
             draw_mesh(&Mesh {
                 vertices: vec![corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)],
                 indices: vec![0, 1, 2, 0, 2, 3],
@@ -163,7 +166,9 @@ impl Headlights {
             let right = to.cross(Vec3::Z).normalize_or_zero();
             let up = right.cross(to);
             let r = l.long * 0.3 * size;
-            let corner = |x: f32, y: f32| Vertex::new2(at + to * l.long * 0.04 + (right * x + up * y) * r, vec2(x, y), light(l, facing * l.kind.glow));
+            let corner = |x: f32, y: f32| {
+                Vertex::new2(at + to * l.long * 0.04 + (right * x + up * y) * r, vec2(x, y), light(l, facing * l.kind.glow))
+            };
             draw_mesh(&Mesh {
                 vertices: vec![corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)],
                 indices: vec![0, 1, 2, 0, 2, 3],
