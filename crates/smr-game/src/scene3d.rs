@@ -1162,21 +1162,26 @@ impl Terrain3d {
         self.draw_waves(view_proj);
     }
 
-    /// Streets in the towns, by their houses: the parts of cobbles, pavements and asphalt; or none.
+    /// Streets in the towns, by their houses, which the number stands for: the parts of cobbles, pavements and asphalt; or none.
     pub fn pave(
         &mut self,
         world: &World,
         track: u64,
-        towns: Option<(&[Vec<crate::paving::Plot>], &[Option<[f32; 2]>], crate::paving::Laid)>,
+        towns: Option<(&[Vec<crate::paving::Plot>], u64, &[Option<[f32; 2]>], crate::paving::Laid)>,
     ) {
-        let Some((towns, squares, laid)) = towns.filter(|_| self.quality > 0) else {
+        let Some((towns, of, squares, laid)) = towns.filter(|_| self.quality > 0) else {
             self.ground.uniforms.paved = [0.0; 4];
             return;
         };
         let paving = self.paving.get_or_insert_with(|| crate::paving::Paving::new(world));
-        paving.lay(world, towns, squares, track);
+        paving.lay(world, towns, squares, of, track);
         self.ground.uniforms.paved = [paving.scale(), laid.stones, laid.walks, laid.asphalt];
         self.ground.uniforms.setts = laid.color;
+    }
+
+    /// Stands for the track on the ground of each town, as `pave` saw it last.
+    pub fn track_in_towns(&self) -> &[u64] {
+        self.paving.as_ref().map_or(&[], |p| p.track())
     }
 
     /// Whether there is water in this view.

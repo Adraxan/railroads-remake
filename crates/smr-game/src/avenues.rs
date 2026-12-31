@@ -161,10 +161,9 @@ pub fn ground_of([x, y]: [f32; 2], half_diag: f32) -> Plot {
     [vec2(x - h, y - h), vec2(x + h, y - h), vec2(x + h, y + h), vec2(x - h, y + h)]
 }
 
-/// Whether a tree can grow there: neither on track with its gravel nor in water.
+/// Whether a tree can grow there: neither on track with its gravel nor in water nor beyond the map.
 pub fn grows(world: &World, p: Vec2) -> bool {
-    let at = world.to_grid(p.to_array()).map(|v| v.round().clamp(0.0, world.grid as f32 - 1.0) as usize);
-    world.material[sample(world, p)] != GRAVEL && !world.is_wet(at[0], at[1])
+    world.material[sample(world, p)] != GRAVEL && !world.is_wet_at(p.to_array())
 }
 
 /// How high a model is, and how wide to one side as a part of that.
@@ -174,7 +173,8 @@ fn shape(points: &[Vec3]) -> (f32, f32) {
     }
     let (low, high) = points.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
     let size = high - low;
-    (high.z.max(1.0), size.x.max(size.y) * 0.5 / size.z.max(1.0))
+    // (one that hangs below its origin is measured whole)
+    (high.z.max(size.z * 0.3).max(1.0), size.x.max(size.y) * 0.5 / size.z.max(1.0))
 }
 
 /// The trees with the models of the map: (0 tree / 2 shrub, model) and where they stand. Around a

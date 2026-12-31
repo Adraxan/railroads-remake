@@ -6,8 +6,9 @@ options off the game looks as before.
 | What | Where to turn it on |
 |---|---|
 | Moonlit nights | **Options → Atmosphere**: choose night, or a day of 3, 10 or 30 minutes; **Dynamic Lighting** |
-| Lit windows, light in the streets, headlights, lamps in the cars, shining signals | **Options → Atmosphere → Town Lights** |
-| Report pages of dark glass that show the map | **Smoked Glass** in the options |
+| Lit windows, light in the streets, headlights, lamps in the cars, shining signals | **Options → Style → Lights at Night** |
+| Report pages of dark glass that show the map | **Options → Style → Dark Report Pages** |
+| Streets, trees, smoke and grander cities | **Options → Style → Detailed Towns** |
 
 ## Light follows the year
 
@@ -25,7 +26,7 @@ An old engine that still runs is given newer lamps after some twenty years. The 
 gentler light was chosen.
 
 ## Streets and cities by the year
-The option "Grand Cities" gives the towns streets, trees, lanterns and smoking chimneys, and lets the large ones show their rank: the
+The option "Detailed Towns" gives the towns streets, trees, lanterns and smoking chimneys, and lets the large ones show their rank: the
 houses rise a little towards the middle, the landmark is larger and stands on a paved square. Where the houses stand and all of the game
 stays as it was.
 

@@ -9,6 +9,8 @@ pub struct Lens {
     shader: Option<Paint>,
     previous: Option<(Mat4, (u32, u32))>,
     failed: bool,
+    /// Pictures in a row that went wrong, as one may while the window changes its size.
+    missed: u32,
 }
 
 fn enabled(o: &Options) -> bool {
@@ -131,9 +133,12 @@ impl Lens {
             return;
         };
         if !resolve(scene, w as i32, h as i32, depth) {
-            self.failed = true;
+            self.missed += 1;
+            self.failed = self.missed > 10;
+            self.scene = None;
             return;
         }
+        self.missed = 0;
         crate::perf::mark("resolve");
         let shader = self.shader.as_ref().unwrap();
         let focus = camera.position.distance(camera.target);

@@ -39,8 +39,40 @@ pub struct Paving {
     half: f32,
     /// Of each town what it was drawn for, and where.
     towns: Vec<(u64, [usize; 4])>,
+    /// The houses and the track all of it was drawn for last.
+    of: Option<(u64, u64)>,
     /// The track it was drawn for, and what that leaves of the ground of each town.
     track: (u64, Vec<u64>),
+}
+
+/// A town as one: the corners of the ground it draws on, the part of a large town it is, its middle, and
+/// how far most of it reaches.
+struct Whole {
+    low: Vec2,
+    high: Vec2,
+    size: f32,
+    middle: Vec2,
+    reach: f32,
+}
+
+impl Whole {
+    fn of(plots: &[Plot]) -> Option<Self> {
+        let corners = || plots.iter().flatten().copied();
+        let middles = || plots.iter().map(|p| (p[0] + p[2]) / 2.0);
+        let count = plots.len().max(1) as f32;
+        let middle = middles().sum::<Vec2>() / count;
+        Some(Self {
+            low: corners().reduce(Vec2::min)? - FAR,
+            high: corners().reduce(Vec2::max)? + FAR,
+            size: (count / 60.0).min(1.0),
+            middle,
+            reach: 1.6 * (middles().map(|p| p.distance_squared(middle)).sum::<f32>() / count).sqrt().max(1.0),
+        })
+    }
+
+    fn meet(a: &Option<Self>, b: &Option<Self>) -> bool {
+        a.as_ref().zip(b.as_ref()).is_some_and(|(a, b)| a.low.cmple(b.high).all() && b.low.cmple(a.high).all())
+    }
 }
 
 impl Paving {
@@ -48,7 +80,12 @@ impl Paving {
         let wide = world.grid as f32 * SPACING;
         let sheet = Texture2D::from_rgba8(SIDE as u16, SIDE as u16, &vec![0; SIDE * SIDE * 4]);
         sheet.set_filter(FilterMode::Linear);
-        Self { sheet, dot: wide / SIDE as f32, half: wide / 2.0, towns: Vec::new(), track: (0, Vec::new()) }
+        Self { sheet, dot: wide / SIDE as f32, half: wide / 2.0, towns: Vec::new(), of: None, track: (0, Vec::new()) }
+    }
+
+    /// Stands for the track on the ground of each town.
+    pub fn track(&self) -> &[u64] {
+        &self.track.1
     }
 
     /// One over the width of the map, for the shader.
@@ -56,17 +93,25 @@ impl Paving {
         0.5 / self.half
     }
 
-    /// Draw the towns anew that have changed; `towns` has the houses of each, `squares` its landmark.
+    /// Draw the towns anew that have changed; `towns` has the houses of each and stands for `of`, `squares`
+    /// has its landmark.
     /// `track` stands for all track there is: none of it is paved over.
-    pub fn lay(&mut self, world: &World, towns: &[Vec<Plot>], squares: &[Option<[f32; 2]>], track: u64) {
+    pub fn lay(&mut self, world: &World, towns: &[Vec<Plot>], squares: &[Option<[f32; 2]>], of: u64, track: u64) {
+        if self.of.replace((of, track)) == Some((of, track)) {
+            return;
+        }
         if self.track.0 != track || self.track.1.len() != towns.len() {
             self.track = (track, towns.iter().map(|plots| ground(world, plots)).collect());
         }
         self.towns.resize(towns.len(), (0, [0; 4]));
-        for (((plots, was), square), ground) in towns.iter().zip(&mut self.towns).zip(squares).zip(&self.track.1) {
+        let whole: Vec<Option<Whole>> = towns.iter().map(|plots| Whole::of(plots)).collect();
+        for (n, ((plots, was), ground)) in towns.iter().zip(&mut self.towns).zip(&self.track.1).enumerate() {
             let mut now = std::hash::DefaultHasher::new();
             plots.iter().flatten().for_each(|p| [p.x.to_bits(), p.y.to_bits()].hash(&mut now));
             ground.hash(&mut now);
+            // (those close by have a part of the same ground)
+            let beside: Vec<usize> = (0..towns.len()).filter(|&k| k != n && Whole::meet(&whole[n], &whole[k])).collect();
+            beside.iter().flat_map(|&k| towns[k].iter().flatten()).for_each(|p| [p.x.to_bits(), p.y.to_bits()].hash(&mut now));
             let now = now.finish();
             if was.0 == now {
                 continue;
@@ -86,16 +131,23 @@ impl Paving {
             let (wide, tall) = (all[2] - all[0], all[3] - all[1]);
             if wide > 0 && tall > 0 {
                 let from = vec2(all[0] as f32, all[1] as f32) * self.dot - self.half;
-                let near = distances(&together(plots), from, wide, tall, self.dot);
-                let size = (plots.len() as f32 / 60.0).min(1.0) * 255.0;
-                // the middle of the town, and how far most of it reaches
-                let middles = || plots.iter().map(|p| (p[0] + p[2]) / 2.0);
-                let middle = middles().sum::<Vec2>() / plots.len().max(1) as f32;
-                let reach = 1.6 * (middles().map(|p| p.distance_squared(middle)).sum::<f32>() / plots.len().max(1) as f32).sqrt().max(1.0);
+                let mut near = distances(&together(plots), from, wide, tall, self.dot);
+                // each spot belongs to the town whose houses are nearest
+                let mut of = vec![n; near.len()];
+                for &k in &beside {
+                    let others = distances(&together(&towns[k]), from, wide, tall, self.dot);
+                    for ((d, of), o) in near.iter_mut().zip(&mut of).zip(others) {
+                        if o < *d {
+                            (*d, *of) = (o, k);
+                        }
+                    }
+                }
                 let mut bytes = Vec::with_capacity(wide * tall * 4);
                 for (k, d) in near.iter().enumerate() {
                     let p = from + (vec2((k % wide) as f32, (k / wide) as f32) + 0.5) * self.dot;
                     let on = if *d < FAR { free(world, p) } else { 0.0 };
+                    let (size, middle, reach) = whole[of[k]].as_ref().map_or((0.0, p, 1.0), |t| (t.size * 255.0, t.middle, t.reach));
+                    let square = squares.get(of[k]).copied().flatten();
                     bytes.extend([
                         (on * 255.0) as u8,
                         ((d + IN) / (FAR + IN) * 255.0) as u8,
@@ -120,12 +172,25 @@ fn ground(world: &World, plots: &[Plot]) -> u64 {
     let corners = || plots.iter().flatten().copied();
     if let (Some(low), Some(high)) = (corners().reduce(Vec2::min), corners().reduce(Vec2::max)) {
         let on = |p: Vec2| world.to_grid(p.to_array()).map(|v| v.clamp(0.0, world.grid as f32 - 1.0) as usize);
-        let ([c0, r0], [c1, r1]) = (on(low - FAR), on(high + FAR));
+        let ([c0, r0], [c1, r1]) = (on(low - FAR * 1.5), on(high + FAR * 1.5));
         for (r, c) in (r0.min(r1)..=r0.max(r1)).flat_map(|r| (c0.min(c1)..=c0.max(c1)).map(move |c| (r, c))) {
             (world.material[world.index(c, r)] == GRAVEL).hash(&mut h);
         }
     }
     h.finish()
+}
+
+/// Those of `others` that are near the houses, `within` that far.
+pub fn near<'a>(plots: &[Plot], others: impl IntoIterator<Item = &'a Plot>, within: f32) -> Vec<Plot> {
+    let corners = || plots.iter().flatten().copied();
+    let (Some(low), Some(high)) = (corners().reduce(Vec2::min), corners().reduce(Vec2::max)) else { return Vec::new() };
+    let near = |p: &Vec2| p.cmpge(low - within).all() && p.cmple(high + within).all();
+    others.into_iter().filter(|plot| plot.iter().any(near)).copied().collect()
+}
+
+/// The houses of the other towns near those of town `n`.
+pub fn neighbours(towns: &[Vec<Plot>], n: usize, within: f32) -> Vec<Plot> {
+    near(&towns[n], towns.iter().enumerate().filter(|(k, _)| *k != n).flat_map(|(_, all)| all), within)
 }
 
 /// The houses that make up the town. A hut on its own has no street.
@@ -187,6 +252,17 @@ mod tests {
     fn a_hut_on_its_own_has_no_street() {
         let house = |x: f32| [vec2(x, 0.0), vec2(x + 80.0, 0.0), vec2(x + 80.0, 60.0), vec2(x, 60.0)];
         assert_eq!(together(&[0.0, 120.0, 240.0, 900.0].map(house)).len(), 3);
+    }
+
+    #[test]
+    fn towns_close_together_know_of_each_other() {
+        let house = |x: f32| [vec2(x, 0.0), vec2(x + 80.0, 0.0), vec2(x + 80.0, 60.0), vec2(x, 60.0)];
+        let towns = [vec![house(0.0), house(120.0)], vec![house(300.0), house(900.0)], Vec::new()];
+        assert_eq!(neighbours(&towns, 0, 150.0), [house(300.0)]);
+        assert_eq!(neighbours(&towns, 1, 150.0), [house(120.0)]);
+        assert!(neighbours(&towns, 0, 50.0).is_empty() && neighbours(&towns, 2, 150.0).is_empty());
+        let [a, b, c] = [&towns[0], &towns[1], &towns[2]].map(|t| Whole::of(t));
+        assert!(Whole::meet(&a, &b) && !Whole::meet(&a, &c));
     }
 
     #[test]

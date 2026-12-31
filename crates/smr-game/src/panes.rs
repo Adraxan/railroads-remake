@@ -10,12 +10,17 @@ const PANE: u8 = 45;
 const BARS: i32 = 4;
 const LARGEST: usize = 1100;
 const AROUND: usize = 10;
+/// The size of the largest masks of the game.
+const USUAL: i32 = 512;
 
 /// Write the numbers of the windows into the alpha of the mask, 40 to 255, and 0 far from any.
 /// Whether there are any.
 pub fn number(levels: &mut [Rgba]) -> bool {
     let Some(first) = levels.first_mut() else { return false };
     let (w, h) = (first.width as i32, first.height as i32);
+    // finer pictures than the game's own, as mods have them, have larger windows
+    let finer = (w.max(h) / USUAL).max(1);
+    let (bars, around) = (BARS * finer, AROUND * finer as usize);
     let pane: Vec<bool> = first.pixels.chunks_exact(4).map(|p| p[0].max(p[1]).max(p[2]) >= PANE).collect();
     let mut of = vec![0u8; pane.len()];
     let mut done = vec![false; pane.len()];
@@ -30,8 +35,8 @@ pub fn number(levels: &mut [Rgba]) -> bool {
         while let Some(&at) = window.get(k) {
             k += 1;
             let (x, y) = (at as i32 % w, at as i32 / w);
-            for ny in (y - BARS).max(0)..=(y + BARS).min(h - 1) {
-                for nx in (x - BARS).max(0)..=(x + BARS).min(w - 1) {
+            for ny in (y - bars).max(0)..=(y + bars).min(h - 1) {
+                for nx in (x - bars).max(0)..=(x + bars).min(w - 1) {
                     let n = (ny * w + nx) as usize;
                     if pane[n] && !std::mem::replace(&mut done[n], true) {
                         window.push(n);
@@ -39,7 +44,7 @@ pub fn number(levels: &mut [Rgba]) -> bool {
                 }
             }
         }
-        if window.len() <= LARGEST {
+        if window.len() <= LARGEST * (finer * finer) as usize {
             let number = 40 + ((start as u32).wrapping_mul(2654435761) >> 16) % 216;
             window.iter().for_each(|&n| of[n] = number as u8);
             edge.extend(window);
@@ -47,7 +52,7 @@ pub fn number(levels: &mut [Rgba]) -> bool {
     }
     let any = !edge.is_empty();
     // the wall around a window takes its number, for the light that falls on it
-    for _ in 0..AROUND {
+    for _ in 0..around {
         let mut next = Vec::new();
         for &at in &edge {
             let (x, y) = (at as i32 % w, at as i32 / w);

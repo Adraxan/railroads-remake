@@ -417,9 +417,16 @@ impl GpuModel {
             Binding::Skin(_, weights, _) => Some(weights.iter().map(|w| held(w)).collect()),
         };
         let indices: Vec<u32> = p.triangles.iter().flatten().copied().collect();
-        if self.panes.is_empty() && p.surface.plain.is_some_and(shines) {
+        if p.surface.plain.is_some_and(shines) {
             let size = self.max - self.min;
-            self.panes = panes(&p.positions, &p.normals, &p.triangles, if size.y > size.x { Vec3::Y } else { Vec3::X });
+            let along = if size.y > size.x { Vec3::Y } else { Vec3::X };
+            for pane in panes(&p.positions, &p.normals, &p.triangles, along) {
+                // (a window may have several panes one behind the other)
+                let same = |q: &Pane| q.out.dot(pane.out) > 0.5 && (q.at - pane.at).dot(along).abs() < q.half + pane.half;
+                if !self.panes.iter().any(same) {
+                    self.panes.push(pane);
+                }
+            }
         }
         self.posed = true;
         self.push(&vertices, held.as_deref(), &indices, texture, maps, p.surface, of);

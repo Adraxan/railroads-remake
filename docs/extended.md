@@ -38,7 +38,7 @@ Medium or High shader quality.
 
 In **Options → Atmosphere**, choose noon, dawn, sunset, night or a 3, 10 or 30 minute day.
 Dynamic Lighting moves the light source with the time of day. Enable shadows in Graphics to see
-the shadows move too. Town Lights adds warm points of light after dark.
+the shadows move too. Lights at Night adds warm points of light after dark.
 
 Choose clear skies, mist, rain, snow or changing weather and adjust the intensity.
 The clock and weather pause with play. Their phase belongs to the current session and is excluded from saves.

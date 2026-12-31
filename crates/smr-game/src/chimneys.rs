@@ -87,6 +87,8 @@ pub struct Smoke {
     /// The buildings it is for.
     of: Option<u64>,
     towns: Vec<Town>,
+    /// The chimneys of each model, which is kept so that no other one takes its place.
+    models: HashMap<*const Solid, (Rc<Solid>, Vec<Vec3>)>,
     /// The part of the houses that smoke, which follows the calendar and the sun by and by.
     share: Option<f32>,
     /// How far the smoke has risen, which goes faster in more wind, and the time that was at.
@@ -151,7 +153,6 @@ fn chimneys(points: &[Vec3]) -> Vec<Vec3> {
 
 impl Smoke {
     fn find(&mut self, houses: &[Vec<(Rc<Solid>, Mat4)>], monuments: &[Vec<usize>]) {
-        let mut models: HashMap<*const Solid, Vec<Vec3>> = HashMap::new();
         self.towns.clear();
         for (all, monuments) in houses.iter().zip(monuments) {
             let mut mouths = Vec::new();
@@ -159,7 +160,7 @@ impl Smoke {
                 if monuments.contains(&k) {
                     continue;
                 }
-                let own = models.entry(Rc::as_ptr(solid)).or_insert_with(|| chimneys(solid.points()));
+                let (_, own) = self.models.entry(Rc::as_ptr(solid)).or_insert_with(|| (solid.clone(), chimneys(solid.points())));
                 if own.is_empty() {
                     continue;
                 }

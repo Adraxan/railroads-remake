@@ -158,16 +158,19 @@ impl Headlights {
         gl_use_material(&self.ground);
         let ([r, g, b], time) = (light, get_time() as f32);
         for (at, panes, lit, low) in cars.filter(|c| camera.position.distance(c.0.w_axis.truncate()) < BESIDE) {
-            let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
-            for p in panes {
-                let burn = smr_game::meshes::burn(p.at.y, burns, time);
-                // (how far it is to the next window on this side)
-                let same = panes.iter().filter(|q| q.out.dot(p.out) > 0.5).map(|q| (q.at.y - p.at.y).abs());
-                let next = same.filter(|d| *d > 1.0).fold(f32::MAX, f32::min);
-                beside(&mut mesh, at, (p, next), low, world, camera.position, Color::new(r, g, b, 0.68 * lit * burn));
-            }
-            for _ in 0..2 {
-                draw_mesh(&mesh);
+            // (as many as go into one drawing)
+            for some in panes.chunks(50) {
+                let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
+                for p in some {
+                    let burn = smr_game::meshes::burn(p.at.y, burns, time);
+                    // (how far it is to the next window on this side)
+                    let same = panes.iter().filter(|q| q.out.dot(p.out) > 0.5).map(|q| (q.at - p.at).dot(Vec3::Z.cross(p.out)).abs());
+                    let next = same.filter(|d| *d > 1.0).fold(f32::MAX, f32::min);
+                    beside(&mut mesh, at, (p, next), low, world, camera.position, Color::new(r, g, b, 0.68 * lit * burn));
+                }
+                for _ in 0..2 {
+                    draw_mesh(&mesh);
+                }
             }
         }
         gl_use_default_material();
@@ -241,7 +244,8 @@ fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, world
     let (rails, from) = (at.transform_point3(vec3(0.0, 0.0, low)).z, (middle - at.w_axis.truncate()).dot(out));
     // the lower the ground lies, the farther it goes, and the less is left of it
     let high = middle.z - ground_at(middle + out * 40.0);
-    let left = (1.0 - (high - 80.0).max(0.0) / 70.0).clamp(0.0, 1.0);
+    // (nothing on the hill over a tunnel)
+    let left = if high < 0.0 { 0.0 } else { (1.0 - (high - 80.0).max(0.0) / 70.0).clamp(0.0, 1.0) };
     if left == 0.0 {
         return;
     }
@@ -260,8 +264,11 @@ fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, world
         mesh.vertices.push(Vertex::new2(on, vec2(s, t), Color { a: color.a * left * share, ..color }));
     }
     let row = ALONG + 1;
-    let quads = (0..AWAY).flat_map(|j| (0..ALONG).map(move |i| first + j * row + i));
-    mesh.indices.extend(quads.flat_map(|a| [a, a + 1, a + row + 1, a, a + row + 1, a + row]));
+    // no curtain of light from a bridge down to the ground
+    let steep = |a: u16| (mesh.vertices[a as usize].position.z - mesh.vertices[(a + row) as usize].position.z).abs() > 30.0;
+    let quads: Vec<u16> =
+        (0..AWAY).flat_map(|j| (0..ALONG).map(move |i| first + j * row + i)).filter(|&a| !steep(a) && !steep(a + 1)).collect();
+    mesh.indices.extend(quads.into_iter().flat_map(|a| [a, a + 1, a + row + 1, a, a + row + 1, a + row]));
 }
 
 /// The light on the ground ahead, over hills and embankments.
@@ -280,8 +287,9 @@ fn pool(l: &Lamp, world: &World, eye: Vec3, color: Color) -> Mesh {
             let ground = world.height_at(p.to_array()) + 3.0;
             let track = l.rails + l.ahead.z * t * l.long * l.kind.reach + 3.0;
             let z = if (s * wide).abs() < l.long * 0.2 { ground.max(track) } else { ground };
-            // the farther below the lamp, the less gets there
-            let left = (1.0 - (l.rails - z).max(0.0) / l.long).clamp(0.0, 1.0);
+            // the farther below the lamp, the less gets there, and nothing on the hill over a tunnel
+            let over = ((ground - track - 50.0) / 50.0).clamp(0.0, 1.0);
+            let left = (1.0 - (l.rails - z).max(0.0) / l.long).clamp(0.0, 1.0) * (1.0 - over);
             // a little towards the eye, so that it lies on the ground, and not in front of what stands there
             let on = p.extend(z);
             let on = on + (eye - on).normalize_or_zero() * (2.0 + on.distance(eye) * 0.002);

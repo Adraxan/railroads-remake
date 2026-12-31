@@ -679,6 +679,8 @@ void main() {
         vec2 dy = dFdy(uv) * dots;
         float small = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1.0));
         int level = int(min(small, 4.0));
+        // (a small picture has fewer)
+        while (level > 0 && textureSize(EnvMask, level).x < 1) level--;
         e.a = texelFetch(EnvMask, ivec2(fract(uv) * vec2(textureSize(EnvMask, level))), level).a;
         // walls that repeat a picture, and the sides of a house, have other windows lit each
         vec2 again = floor(uv);

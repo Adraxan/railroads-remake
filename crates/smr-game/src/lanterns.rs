@@ -18,18 +18,19 @@ const LIGHT: f32 = 31.0;
 const TOP: f32 = 39.0;
 
 /// Where the lanterns of a town stand: before the long sides of its monuments, and along the
-/// pavements of its streets, the more the larger the `share` of lit places is.
-pub fn places(plots: &[Plot], monuments: &[usize], share: f32, world: &World) -> Vec<Vec3> {
+/// pavements of its streets, the more the larger the `share` of lit places is. `others`: houses of the towns
+/// next to it.
+pub fn places(plots: &[Plot], others: &[Plot], monuments: &[usize], share: f32, world: &World) -> Vec<Vec3> {
     let free = |p: &Vec2| {
         let at = world.to_grid(p.to_array()).map(|v| v.round().clamp(0.0, world.grid as f32 - 1.0) as usize);
-        let ground = world.material[world.index(at[0], at[1])] != GRAVEL && !world.is_wet(at[0], at[1]);
-        ground && !plots.iter().any(|q| inside(q, *p, 5.0))
+        let ground = world.material[world.index(at[0], at[1])] != GRAVEL && !world.is_wet_at(p.to_array());
+        ground && !plots.iter().chain(others).any(|q| inside(q, *p, 5.0))
     };
     let mut all: Vec<Vec2> = monuments.iter().flat_map(|&k| before(&plots[k])).filter_map(|tries| tries.into_iter().find(&free)).collect();
-    for (n, plot) in plots.iter().enumerate().filter(|(n, p)| !monuments.contains(n) && in_town(plots, p)) {
+    for (_, plot) in plots.iter().enumerate().filter(|(n, p)| !monuments.contains(n) && in_town(plots, p)) {
         for k in 0..4 {
-            // the same ones every time
-            let seed = ((n * 4 + k) as u32 + 1).wrapping_mul(2654435761);
+            // the same ones every time, also when the town has grown
+            let seed = seed(plot, k);
             let [some, along] = [seed >> 22, (seed >> 12) & 1023].map(|v| v as f32 / 1023.0);
             let p = plot[k].lerp(plot[(k + 1) % 4], 0.15 + 0.7 * along) + away(plot, k) * KERB;
             if some < share && all.len() < MOST && all.iter().all(|q| q.distance(p) > APART) && free(&p) {
@@ -38,6 +39,14 @@ pub fn places(plots: &[Plot], monuments: &[usize], share: f32, world: &World) ->
         }
     }
     all.into_iter().map(|p| p.extend(world.surface_at(p.to_array()).0)).collect()
+}
+
+/// A number that stays with a house, a different one for each `which`.
+pub fn seed(plot: &Plot, which: usize) -> u32 {
+    let middle = ((plot[0] + plot[2]) / 2.0).round();
+    let mix = |h: u32, v: u32| (h ^ v).wrapping_mul(0x85eb_ca6b).rotate_left(13);
+    let n = mix(mix(which as u32 + 1, middle.x as i32 as u32), middle.y as i32 as u32);
+    (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d)
 }
 
 /// The way out of a house over one of its sides.
@@ -59,9 +68,9 @@ fn before(plot: &Plot) -> Vec<[Vec2; 3]> {
         .collect()
 }
 
-/// Whether a point is on a plot, or that near to it.
+/// Whether a point is on a plot, or that near to it. A model without a size is nowhere.
 pub(crate) fn inside(plot: &Plot, p: Vec2, near: f32) -> bool {
-    (0..4).all(|k| away(plot, k).dot(p - plot[k]) < near)
+    plot[0].distance_squared(plot[2]) > 1.0 && (0..4).all(|k| away(plot, k).dot(p - plot[k]) < near)
 }
 
 /// Where the light of a lantern is.
@@ -110,5 +119,13 @@ mod tests {
             assert!(all.iter().all(|p| (p.y == -OUT || p.y == 40.0 + OUT) && (0.0..200.0).contains(&p.x)), "{all:?}");
             assert!(all.iter().all(|p| !inside(&gate, *p, 6.0)) && inside(&gate, vec2(100.0, 20.0), 0.0));
         }
+    }
+
+    #[test]
+    fn a_model_without_a_size_is_nowhere() {
+        assert!(!inside(&[vec2(5.0, 5.0); 4], vec2(900.0, 0.0), 6.0));
+        let house = [vec2(0.0, 0.0), vec2(40.0, 0.0), vec2(40.0, 40.0), vec2(0.0, 40.0)];
+        assert!(inside(&house, vec2(44.0, 20.0), 6.0) && !inside(&house, vec2(50.0, 20.0), 6.0));
+        assert_eq!(seed(&house, 3), seed(&house.map(|p| p + 0.001), 3));
     }
 }

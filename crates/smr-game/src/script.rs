@@ -6,7 +6,7 @@
 //! from it; `@` in place of X Y is there from then on), `dot N` (the same for the N-th station on the
 //! routing screen). `*N` for a name is the N-th nearest city to the player's first station, `#N` the
 //! N-th train, `&N` an industry of the N-th kind. `line` and `train ENGINE:GOOD,GOOD` build a line and
-//! buy a train with full wagons, `empty` empties all wagons, `event` and `mission` bring the news of one (see `answer` in main.rs).
+//! buy a train with full wagons, `across NAME` lays track through the middle of a town and `tunnel` one under a hill, `under DIST HEADING TILT` looks at the train deepest in a tunnel, if there is one, `set OPTION VALUE` changes an option as options.json has it, `empty` empties all wagons, `event` and `mission` bring the news of one (see `answer` in main.rs).
 
 use crate::pace::get_time;
 use crate::{HAND, KEYS};
@@ -115,11 +115,32 @@ pub fn wheel() -> i8 {
     WHEEL.load(Relaxed)
 }
 
+/// A picture that took longer than this is told, in seconds.
+const SLOW: f32 = 0.045;
+
 /// What the next frame gets.
 pub fn next() {
     if *ON {
+        watch();
         WHEEL.store(0, Relaxed);
         SCRIPT.with_borrow_mut(Script::next);
+    }
+}
+
+/// Tells of pictures that took long and of mistakes the graphics card has seen, while a game goes on.
+fn watch() {
+    thread_local!(static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
+    let took = LAST.replace(Some(std::time::Instant::now())).map_or(0.0, |t| t.elapsed().as_secs_f32());
+    if !PLAYING.load(Relaxed) {
+        return;
+    }
+    if took > SLOW {
+        eprintln!("{:8.2} slow: {:.0} ms", get_time(), took * 1000.0);
+    }
+    // SAFETY: called on the render thread with the OpenGL context current.
+    let wrong = unsafe { macroquad::miniquad::gl::glGetError() };
+    if wrong != 0 {
+        eprintln!("{:8.2} OpenGL error {wrong:#x}", get_time());
     }
 }
 
@@ -191,7 +212,7 @@ impl Script {
             }
             "wheel" => WHEEL.store(rest.parse().expect("turns"), Relaxed),
             "type" => self.typed = rest.into(),
-            "go" | "look" | "at" | "dot" | "line" | "train" | "empty" | "event" | "mission" => {
+            "go" | "look" | "at" | "dot" | "line" | "train" | "empty" | "event" | "mission" | "set" | "across" | "tunnel" | "under" => {
                 *ASKED.lock().unwrap() = Some(line);
                 self.frames = 2;
             }

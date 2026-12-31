@@ -177,6 +177,15 @@ pub const AUTOSAVE_SECONDS: f64 = 60.0;
 pub const AUTOSAVES: usize = 5;
 
 impl Options {
+    /// With one of them changed, `set` being its name in options.json and the value.
+    pub fn with(&self, set: &str) -> Self {
+        let (name, value) = set.split_once(' ').expect("an option and its value");
+        let mut all = serde_json::to_value(self).expect("options");
+        assert!(all.get(name).is_some(), "no option {name}");
+        all[name] = serde_json::from_str(value).expect("a value");
+        Self::read(all.to_string().as_bytes()).expect("options")
+    }
+
     #[cfg(target_os = "macos")]
     pub fn window_mode(&self) -> macroquad::miniquad::window::MacosWindowMode {
         use macroquad::miniquad::window::MacosWindowMode::*;
@@ -401,7 +410,7 @@ const NAME_LEN: usize = 20;
 
 type Section = (&'static str, &'static [Row]);
 
-const SECTIONS: [Section; 9] = [
+const SECTIONS: [Section; 10] = [
     (
         "Game",
         &[
@@ -583,25 +592,22 @@ const SECTIONS: [Section; 9] = [
     (
         "Atmosphere",
         &[
-            Row::Check("Dynamic Lighting", "Move the sun and cast directional shadows with the time of day.", |o| &mut o.lighting),
+            Row::Check("Dynamic Lighting", "The sun moves over the map and the shadows move with it.", |o| &mut o.lighting),
             Row::Choice(
                 "Time of Day",
-                "Choose a fixed sky or the time for one full day in real minutes.",
+                "Keep one time of day, or let day and night pass. The minutes are how long a full day takes.",
                 |_| names(&["Noon", "Dawn", "Sunset", "Night", "Cycle (3 min)", "Cycle (10 min)", "Cycle (30 min)"]),
                 |o| o.daylight.min(6),
                 |o, k| o.daylight = k,
             ),
-            Row::Check("Grand Cities", "Streets and squares by the year, and cities that show their rank.", |o| &mut o.grand),
-            Row::Check("Town Lights", "Lit windows, streets, trains and signals after sunset, by the year.", |o| &mut o.lamps),
-            Row::Check("Smoked Glass", "Report pages are dark glass that shows the map, a little darker at night.", |o| &mut o.glass),
             Row::Choice(
                 "Weather",
-                "Changing weather fades between clear skies, mist, rain and snow.",
+                "Choose the weather. Changing lets it go from one to the next by itself.",
                 |_| names(&["Clear", "Mist", "Rain", "Snow", "Changing"]),
                 |o| o.weather.min(4),
                 |o, k| o.weather = k,
             ),
-            Row::Slider("Weather Intensity", "Adjust haze and precipitation density.", |o| &mut o.intensity),
+            Row::Slider("Weather Intensity", "How thick the mist is and how hard it rains or snows.", |o| &mut o.intensity),
         ],
     ),
     (
@@ -634,6 +640,24 @@ const SECTIONS: [Section; 9] = [
                 |o| o.volumetrics.min(2),
                 |o, k| o.volumetrics = k,
             ),
+        ],
+    ),
+    (
+        "Style",
+        &[
+            Row::Check(
+                "Detailed Towns",
+                "Towns get streets, squares, trees and smoking chimneys, and large cities rise higher. They change with the years.",
+                |o| &mut o.grand,
+            ),
+            Row::Check(
+                "Lights at Night",
+                "Windows, streets, trains and signals light up after sunset, as bright as in that year. Choose the Time of Day under Atmosphere.",
+                |o| &mut o.lamps,
+            ),
+            Row::Check("Dark Report Pages", "Reports are dark glass instead of light paper, and the map can be seen behind them.", |o| {
+                &mut o.glass
+            }),
         ],
     ),
     // its rows are the commands of the key map
@@ -801,8 +825,8 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
                 return list(x, y - LINE, wide);
             }
             match i % 4 {
-                // (ours, under the first column)
-                _ if i == 10 => check(50.0, y + BOX + 20.0 + 3.0 * step, wide),
+                // (ours, one under each column)
+                _ if i > 9 => check(if i == 10 { 50.0 } else { x }, y + BOX + 20.0 + 3.0 * step, wide),
                 0 => check(x, y, wide),
                 n => list(x, y + BOX + 20.0 + (n as f32 - 1.0) * step, wide),
             }
@@ -816,10 +840,10 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
         "Atmosphere" => match i {
             0 => check(50.0, 82.0, 300.0),
             1 => list(50.0, 140.0, 300.0),
-            2 => check(50.0, 222.0, 300.0),
-            3 => list(400.0, 140.0, 300.0),
+            2 => list(400.0, 140.0, 300.0),
             _ => slider(400.0, 222.0, 300.0),
         },
+        "Style" => check(150.0, 90.0 + k * (BOX + 20.0), 420.0),
         "Sound" => {
             let wide = 300.0 + more(680.0) * 0.5;
             let step = LINE + BOX + 50.0;

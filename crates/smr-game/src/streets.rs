@@ -93,8 +93,9 @@ pub struct Streets {
     air: Paint,
     lamp: Paint,
     of: Option<u64>,
-    /// Each with what it was lit for.
-    towns: Vec<(u64, Town)>,
+    /// By city, each with what it was lit for, and those still to look at.
+    towns: Vec<Option<(u64, Town)>>,
+    todo: std::collections::VecDeque<usize>,
 }
 
 /// The ground a house stands on: its corners, one after another.
@@ -133,31 +134,52 @@ impl Streets {
             )
         };
         let (air, lamp) = (glow(Comparison::Always)?, glow(Comparison::LessOrEqual)?);
-        Ok(Self { paint, air, lamp, of: None, towns: Vec::new() })
+        Ok(Self { paint, air, lamp, of: None, towns: Vec::new(), todo: Default::default() })
     }
 
-    /// Light the streets of all towns, if anything changed: `of` stands for all that matters.
-    pub fn light(&mut self, of: u64, houses: &[Vec<(Rc<Solid>, Mat4)>], monuments: &[Vec<usize>], world: &World, year: i32) {
-        if self.of.replace(of) == Some(of) {
-            return;
+    /// Light the streets of the towns, if anything changed: `of` stands for all that matters. A few at a
+    /// time, as rivals lay track all the time. `towns`: the ground of the `houses`. `posts`: there are
+    /// lanterns in them.
+    pub fn light(
+        &mut self,
+        of: u64,
+        houses: &[Vec<(Rc<Solid>, Mat4)>],
+        towns: &[Vec<Plot>],
+        monuments: &[Vec<usize>],
+        world: &World,
+        year: i32,
+        posts: bool,
+    ) {
+        const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(2);
+        let first = self.towns.len() != towns.len();
+        if first {
+            self.towns = towns.iter().map(|_| None).collect();
+            self.todo.clear();
         }
-        let before = std::mem::take(&mut self.towns);
-        let mut before: std::collections::HashMap<u64, Town> = before.into_iter().collect();
-        for (all, monuments) in houses.iter().zip(monuments) {
-            let plots: Vec<Plot> = all.iter().map(|(s, at)| s.plot(*at)).collect();
+        if self.of.replace(of) != Some(of) {
+            for k in 0..towns.len() {
+                if !self.todo.contains(&k) {
+                    self.todo.push_back(k);
+                }
+            }
+        }
+        let start = std::time::Instant::now();
+        while first || start.elapsed() < AT_ONCE {
+            let Some(k) = self.todo.pop_front() else { return };
+            let (Some(all), Some(plots), Some(monuments)) = (houses.get(k), towns.get(k), monuments.get(k)) else { continue };
+            let others = smr_game::paving::neighbours(towns, k, OUT + 40.0);
             let lamps = crate::period::streets(year, plots.len());
-            let lanterns = smr_game::lanterns::places(&plots, monuments, lamps.share, world);
+            let lanterns = if posts { smr_game::lanterns::places(plots, &others, monuments, lamps.share, world) } else { Vec::new() };
             // most towns are as they were
-            let key = key(&plots, &lanterns, &lamps, world);
-            if let Some(town) = before.remove(&key) {
-                self.towns.push((key, town));
+            let key = key(plots, &others, &lanterns, &lamps, world);
+            if self.towns[k].as_ref().is_some_and(|t| t.0 == key) {
                 continue;
             }
-            if let Some((low, wide, high, dots)) = picture(&plots, monuments, &lanterns, &lamps) {
-                let feet: Vec<Vec3> = all.iter().zip(&plots).map(|(h, p)| ((p[0] + p[2]) * 0.5).extend(h.1.w_axis.z)).collect();
+            self.towns[k] = picture(plots, &others, monuments, &lanterns, &lamps).map(|(low, wide, high, dots)| {
+                let feet: Vec<Vec3> = all.iter().zip(plots).map(|(h, p)| ((p[0] + p[2]) * 0.5).extend(h.1.w_axis.z)).collect();
                 let posts = lanterns.chunks(24).filter_map(smr_game::lanterns::posts).collect();
-                self.towns.push((key, Town { lanterns, posts, ..Town::new(low, wide, high, &dots, &feet, world) }));
-            }
+                (key, Town { lanterns, posts, ..Town::new(low, wide, high, &dots, &feet, world) })
+            });
         }
     }
 
@@ -166,14 +188,14 @@ impl Streets {
         let frustum = Frustum::new(camera.matrix());
         // from farther away they are thinner than a dot of the screen
         let near = |t: &&Town| camera.position.distance(t.middle) < t.reach + 5000.0 && frustum.sees_sphere(t.middle, t.reach);
-        self.towns.iter().map(|t| &t.1).filter(near).flat_map(|t| &t.posts).for_each(draw_mesh);
+        self.towns.iter().flatten().map(|t| &t.1).filter(near).flat_map(|t| &t.posts).for_each(draw_mesh);
     }
 
     /// `strength`: 0 by day, 1 at night.
     pub fn draw(&self, camera: &Camera3D, light: &crate::period::Streets, strength: f32) {
         let frustum = Frustum::new(camera.matrix());
         gl_use_material(&self.paint);
-        for t in self.towns.iter().map(|t| &t.1).filter(|t| frustum.sees_sphere(t.middle, t.reach)) {
+        for t in self.towns.iter().flatten().map(|t| &t.1).filter(|t| frustum.sees_sphere(t.middle, t.reach)) {
             // the more the lamps melt into one glow, the less each of them dazzles
             let [r, g, b] =
                 on_the_ground(light.color).map(|c| c * strength * (1.0 - 0.3 * light.aura) * from_afar(camera.position.distance(t.middle)));
@@ -198,7 +220,7 @@ impl Streets {
         }
         gl_use_material(&self.air);
         let most = light.color.iter().fold(0.01f32, |m, c| m.max(*c));
-        for t in self.towns.iter().map(|t| &t.1).filter(|t| frustum.sees_sphere(t.heart, t.round * 1.5)) {
+        for t in self.towns.iter().flatten().map(|t| &t.1).filter(|t| frustum.sees_sphere(t.heart, t.round * 1.5)) {
             let to = camera.position - t.heart;
             let far = to.length();
             let to = to.normalize_or(Vec3::Z);
@@ -213,7 +235,7 @@ impl Streets {
         }
         // the lanterns themselves: a flame, and a little glow around it
         gl_use_material(&self.lamp);
-        for foot in self.towns.iter().flat_map(|t| &t.1.lanterns).filter(|f| frustum.sees_sphere(**f, 80.0)) {
+        for foot in self.towns.iter().flatten().flat_map(|t| &t.1.lanterns).filter(|f| frustum.sees_sphere(**f, 80.0)) {
             let at = smr_game::lanterns::light(*foot);
             let to = camera.position - at;
             let far = to.length();
@@ -266,9 +288,10 @@ impl Town {
                     let dot = vec2(((px + x) * TILE) as f32, ((py + y) * TILE) as f32);
                     let p = low + dot * DOT;
                     let z = world.surface_at(p.to_array()).0 + 3.0;
-                    // a slope above or below the houses is beyond their lamps
+                    // a slope above or below the houses is beyond their lamps, and so are water and what is beyond the map
                     let near = feet.iter().min_by(|a, b| a.truncate().distance_squared(p).total_cmp(&b.truncate().distance_squared(p)));
                     let left = near.map_or(0.0, |f| 1.0 - (((f.z - z).abs() - 25.0) / 50.0).clamp(0.0, 1.0));
+                    let left = if world.is_wet_at(p.to_array()) { 0.0 } else { left };
                     Vertex::new2(p.extend(z), dot / vec2(wide as f32, high as f32), Color::new(left, left, left, 1.0))
                 })
                 .collect();
@@ -294,11 +317,11 @@ impl Town {
 }
 
 /// Stands for all that the light of a town depends on: its houses, lanterns and the ground.
-fn key(plots: &[Plot], lanterns: &[Vec3], lamps: &crate::period::Streets, world: &World) -> u64 {
+fn key(plots: &[Plot], others: &[Plot], lanterns: &[Vec3], lamps: &crate::period::Streets, world: &World) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     let corners = || plots.iter().flatten().copied();
-    corners().for_each(|p| p.to_array().map(f32::to_bits).hash(&mut h));
+    corners().chain(others.iter().flatten().copied()).for_each(|p| p.to_array().map(f32::to_bits).hash(&mut h));
     lanterns.iter().for_each(|p| p.to_array().map(f32::to_bits).hash(&mut h));
     [lamps.share, lamps.reach, lamps.aura].map(f32::to_bits).hash(&mut h);
     if let (Some(low), Some(high)) = (corners().reduce(Vec2::min), corners().reduce(Vec2::max)) {
@@ -317,6 +340,7 @@ fn inside(plot: &Plot, p: Vec2) -> bool {
 /// How bright the ground of a town is: its low corner, how many dots it has across and up, and those.
 fn picture(
     plots: &[Plot],
+    others: &[Plot],
     monuments: &[usize],
     lanterns: &[Vec3],
     lamps: &crate::period::Streets,
@@ -331,7 +355,7 @@ fn picture(
         return None;
     }
     let mut sum = vec![0f32; wide * high];
-    for (n, plot) in plots.iter().enumerate().filter(|(n, _)| !monuments.contains(n)) {
+    for (_, plot) in plots.iter().enumerate().filter(|(n, _)| !monuments.contains(n)) {
         // what falls out of windows and doors, less than from a lantern; from a hut on its own the least
         let (reach, strong) = if smr_game::paving::in_town(plots, plot) { (0.8 * lamps.reach, 0.55) } else { (0.5 * lamps.reach, 0.5) };
         for k in 0..4 {
@@ -340,11 +364,11 @@ fn picture(
             let out = vec2(along.y, -along.x);
             let count = ((b - a).length() / APART).round().max(1.0) as usize;
             for i in 0..count {
-                // the same lamps every time the town is lit
-                let seed = ((n * 64 + k * 16 + i) as u32).wrapping_mul(2654435761);
+                // the same lamps every time the town is lit, also when it has grown
+                let seed = smr_game::lanterns::seed(plot, k * 16 + i);
                 let [lit, bright] = [seed >> 22, (seed >> 12) & 1023].map(|v| v as f32 / 1023.0);
                 let at = a.lerp(b, (i as f32 + 0.5) / count as f32) + out * OUT;
-                if lit > lamps.share || plots.iter().any(|p| inside(p, at)) {
+                if lit > lamps.share || plots.iter().chain(others).any(|p| inside(p, at)) {
                     continue;
                 }
                 let bright = strong * (0.55 + 0.45 * bright);
@@ -429,7 +453,7 @@ mod tests {
     #[test]
     fn light_falls_on_the_street_and_not_into_the_house() {
         let lamps = crate::period::Streets { color: [1.0; 3], share: 1.0, reach: 90.0, aura: 0.0 };
-        let (low, wide, high, dots) = picture(&[HOUSE], &[], &[], &lamps).unwrap();
+        let (low, wide, high, dots) = picture(&[HOUSE], &[], &[], &[], &lamps).unwrap();
         assert_eq!((wide % TILE, high % TILE, dots.len()), (0, 0, wide * high));
         let at = |p: Vec2| {
             let d = (p - low) / DOT;
@@ -437,14 +461,14 @@ mod tests {
         };
         assert!(at(vec2(100.0, -20.0)) > 60, "{}", at(vec2(100.0, -20.0)));
         assert_eq!((at(vec2(100.0, 100.0)), at(low + 1.0)), (0, 0));
-        assert!(picture(&[], &[], &[], &lamps).is_none());
+        assert!(picture(&[], &[], &[], &[], &lamps).is_none());
     }
 
     #[test]
     fn a_wall_against_another_house_has_no_lamps() {
         let next = HOUSE.map(|p| p + vec2(200.0, 0.0));
         let lamps = crate::period::Streets { color: [1.0; 3], share: 1.0, reach: 40.0, aura: 0.0 };
-        let (low, wide, _, dots) = picture(&[HOUSE, next], &[], &[], &lamps).unwrap();
+        let (low, wide, _, dots) = picture(&[HOUSE, next], &[], &[], &[], &lamps).unwrap();
         let d = (vec2(200.0, 100.0) - low) / DOT;
         assert_eq!(dots[d.y as usize * wide + d.x as usize], 0);
     }
