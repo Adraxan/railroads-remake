@@ -247,6 +247,11 @@ impl ModelCache {
         maps
     }
 
+    /// A model that `get` has loaded before.
+    pub fn loaded(&self, nif: &str) -> Option<Rc<GpuModel>> {
+        self.models.get(nif)?.clone()
+    }
+
     /// Load (once) and return a model by NIF name; failures are remembered as None.
     pub fn get(&mut self, assets: &Assets, nif: &str) -> Option<Rc<GpuModel>> {
         if !self.models.contains_key(nif) {

@@ -634,7 +634,7 @@ impl Shade {
         self.draw_parts(all.into_iter().collect(), |_| true, |_| false, None);
     }
 
-    /// Add the light of the windows of cars with people in them to the picture: only the glass that
+    /// Add the light of the windows of cars with people in them, or of the lenses of signals, to the picture: only the glass that
     /// shines of itself, in this colour.
     pub fn draw_windows<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>, light: [f32; 3]) {
         self.draw_parts(all.into_iter().collect(), |_| true, |_| false, Some(light));
@@ -688,7 +688,7 @@ impl Shade {
                     _ => (0.0, [0.0; 3], [0.0; 3], [0.0; 3]),
                 };
                 if let Some(light) = windows {
-                    (n.glow, n.own, n.sunlit, n.hilight) = ([0.0; 3], light, [0.0; 3], [0.0; 3]);
+                    (n.glow, n.own, n.sunlit, n.hilight) = (light, [0.0; 3], [0.0; 3], [0.0; 3]);
                 }
                 // its maps matter only where the scene lights it by them, or for where its paint goes
                 let mapped = lit && (n.plain < 0.5 && matches!(self.light, Light::Scene | Light::Track) || self.light == Light::Studio);

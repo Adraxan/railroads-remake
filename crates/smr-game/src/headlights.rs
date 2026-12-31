@@ -62,6 +62,30 @@ void main() {
 }
 "#;
 
+/// The lens of a signal that is lit: where, which way it shines, and whether it says go.
+pub struct Lens {
+    pub at: Vec3,
+    pub ahead: Vec3,
+    pub go: bool,
+}
+
+impl Lens {
+    /// Those of a signal that stands so, with a letter for each of its lights (`r` or `g`): the first
+    /// looks one way, one or two the other.
+    pub fn of(stands: Mat4, lights: &str) -> impl Iterator<Item = Self> + '_ {
+        let fork = lights.len() > 2;
+        lights.chars().enumerate().map(move |(k, c)| {
+            let (x, y) = match k {
+                0 => (0.0, -1.0),
+                1 if fork => (-33.7, 1.0),
+                1 => (0.0, 1.0),
+                _ => (34.2, 1.0),
+            };
+            Self { at: stands.transform_point3(vec3(x, y * 56.5, 191.7)), ahead: stands.transform_vector3(vec3(0.0, y, 0.0)), go: c == 'g' }
+        })
+    }
+}
+
 pub struct Headlights {
     /// Added to the picture, and multiplying what is there.
     glow: Paint,
@@ -89,6 +113,28 @@ impl Headlights {
             )
         };
         Ok(Self { glow: paint(BlendFactor::One)?, ground: paint(BlendFactor::Value(BlendValue::DestinationColor))? })
+    }
+
+    /// A faint glow around the lenses of signals, for those they look at.
+    pub fn draw_signals(&self, all: &[Lens], camera: &Camera3D, strength: f32) {
+        let frustum = smr_game::frustum::Frustum::new(camera.matrix());
+        self.glow.set_uniform("ground", 0.0f32);
+        gl_use_material(&self.glow);
+        for l in all.iter().filter(|l| frustum.sees_sphere(l.at, 40.0)) {
+            let to = (camera.position - l.at).normalize_or_zero();
+            let facing = to.dot(l.ahead).max(0.0).sqrt();
+            let c = if l.go { [0.16, 0.85, 0.42] } else { [1.0, 0.15, 0.07] };
+            let color = Color::new(c[0], c[1], c[2], 0.55 * strength * facing);
+            let right = to.cross(Vec3::Z).normalize_or_zero();
+            let up = right.cross(to);
+            let corner = |x: f32, y: f32| Vertex::new2(l.at + to * 3.0 + (right * x + up * y) * 30.0, vec2(x, y), color);
+            draw_mesh(&Mesh {
+                vertices: vec![corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                texture: None,
+            });
+        }
+        gl_use_default_material();
     }
 
     /// `strength`: 0 by day, 1 at night.
@@ -179,6 +225,15 @@ fn pool(l: &Lamp, world: &World, eye: Vec3, color: Color) -> Mesh {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fork_has_two_lenses_on_its_far_side() {
+        let all: Vec<Lens> = Lens::of(Mat4::IDENTITY, "rgr").collect();
+        assert_eq!(all.iter().map(|l| (l.ahead.y > 0.0, l.go)).collect::<Vec<_>>(), [(false, false), (true, true), (true, false)]);
+        assert!(all[1].at.x < 0.0 && all[2].at.x > 0.0);
+    }
+
     #[test]
     fn an_engine_nobody_listed_has_its_lamps_where_they_belong() {
         assert_eq!(super::raised("Engine of some mod"), 1.0);

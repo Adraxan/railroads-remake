@@ -3814,12 +3814,16 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 if let Some((_, Some(city))) = m.buildings.as_ref().filter(|_| !m.bare && !m.faded) {
                     city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(game.calendar.year as i32));
                 }
+                let signals = period::signals(game.calendar.year as i32) * atmosphere.night();
+                m.draw_signals(matrix, &small, signals);
                 m.draw_car_windows(matrix, period::cars(game.calendar.year as i32).map(|c| c * atmosphere.night()));
                 if headlights.is_none() {
                     headlights = Some(headlights::Headlights::new().map_err(|e| eprintln!("headlights: {e:#}")).ok());
                 }
                 if let Some(Some(h)) = &headlights {
                     h.draw(&m.lamps, &game.world, &camera, atmosphere.night());
+                    let lenses: Vec<_> = m.signals(&small).flat_map(|(_, at, lights)| headlights::Lens::of(at, lights)).collect();
+                    h.draw_signals(&lenses, &camera, signals);
                 }
             }
             });
@@ -5422,6 +5426,23 @@ impl Models {
     fn draw_car_windows(&self, view_proj: Mat4, light: [f32; 3]) {
         let f = smr_game::frustum::Frustum::new(view_proj);
         self.cache.draw_windows(self.vehicles().filter(|d| d.model.seen_at(&f, d.at)), light);
+    }
+
+    /// The signals among what stands at the track, and their lenses.
+    fn signals<'a>(&'a self, small: &'a [(String, Mat4)]) -> impl Iterator<Item = (&'a String, Mat4, &'a str)> {
+        let posts = self.gantries.iter().flat_map(|g| [&g.0, &g.1]);
+        small.iter().filter_map(move |(nif, at)| {
+            let (post, lights) = nif.split_once('#')?;
+            posts.clone().any(|p| p == post).then_some((nif, *at, lights))
+        })
+    }
+
+    /// Their lenses at night, as bright as by day.
+    fn draw_signals(&self, view_proj: Mat4, small: &[(String, Mat4)], light: f32) {
+        let f = smr_game::frustum::Frustum::new(view_proj);
+        let seen = self.signals(small).filter(|s| f.sees_sphere(s.1.w_axis.truncate(), 900.0));
+        let models: Vec<_> = seen.filter_map(|(nif, at, _)| Some((self.cache.loaded(nif)?, at))).collect();
+        self.cache.draw_windows(models.iter().map(|(m, at)| Drawn { at: *at, ..(&**m).into() }), [light; 3]);
     }
 
     /// What throws shadows of trains: all that is solid.

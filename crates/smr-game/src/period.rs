@@ -60,12 +60,18 @@ pub fn windows(year: i32) -> [[f32; 4]; 2] {
     std::array::from_fn(|i| std::array::from_fn(|j| a.1[i][j] + (b.1[i][j] - a.1[i][j]) * t))
 }
 
+/// How bright the lenses of signals are at night: an oil lamp behind coloured glass, electric from
+/// about 1905 on.
+pub fn signals(year: i32) -> f32 {
+    0.6 + 0.4 * ((year - 1890) as f32 / 30.0).clamp(0.0, 1.0)
+}
+
 /// The lamps in the cars, by which one sees the people in them: oil at first, gas from the seventies
 /// on, electric after 1900.
 pub fn cars(year: i32) -> [f32; 3] {
     const YEARS: [(i32, [f32; 3]); 6] = [
-        (1830, [0.3, 0.19, 0.08]),
-        (1870, [0.42, 0.28, 0.13]),
+        (1830, [0.34, 0.2, 0.07]),
+        (1870, [0.5, 0.3, 0.12]),
         (1890, [0.6, 0.44, 0.24]),
         (1910, [0.72, 0.58, 0.38]),
         (1935, [0.85, 0.74, 0.56]),
