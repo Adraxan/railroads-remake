@@ -626,15 +626,21 @@ impl Shade {
     /// Draw the solid parts of all of these into what is being drawn, as the camera set there
     /// sees them, or if `faint` the parts coming or going: they go over what is solid behind them.
     pub fn draw<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>, faint: bool) {
-        self.draw_parts(all.into_iter().collect(), |solid| (solid < 0.99) == faint, |s| !s.sheer);
+        self.draw_parts(all.into_iter().collect(), |solid| (solid < 0.99) == faint, |s| !s.sheer, None);
     }
 
     /// Draw all of these over what is there; they hide nothing that comes after them.
     pub fn draw_over<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>) {
-        self.draw_parts(all.into_iter().collect(), |_| true, |_| false);
+        self.draw_parts(all.into_iter().collect(), |_| true, |_| false, None);
     }
 
-    fn draw_parts(&self, all: Vec<Drawn>, which: impl Fn(f32) -> bool, hides: impl Fn(&Surface) -> bool) {
+    /// Add the light of the windows of cars with people in them to the picture: only the glass that
+    /// shines of itself, in this colour.
+    pub fn draw_windows<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>, light: [f32; 3]) {
+        self.draw_parts(all.into_iter().collect(), |_| true, |_| false, Some(light));
+    }
+
+    fn draw_parts(&self, all: Vec<Drawn>, which: impl Fn(f32) -> bool, hides: impl Fn(&Surface) -> bool, windows: Option<[f32; 3]>) {
         if all.is_empty() {
             return;
         }
@@ -642,7 +648,7 @@ impl Shade {
         let (mut order, mut late) = (Vec::new(), Vec::new());
         for d in &all {
             let far = d.at.transform_point3((d.model.min + d.model.max) * 0.5).distance_squared(eye);
-            for p in d.model.parts.iter().filter(|p| d.solid(p) > 0.01 && which(d.solid(p))) {
+            for p in d.model.parts.iter().filter(|p| d.solid(p) > 0.01 && which(d.solid(p)) && (windows.is_none() || p.surface.plain.is_some_and(|l| l.fixed))) {
                 if p.surface.late { late.push((far, d, p)) } else { order.push((d, p)) }
             }
         }
@@ -666,8 +672,9 @@ impl Shade {
                     writes = !writes;
                     unsafe { mq::gl::glDepthMask(writes as u8) };
                 }
-                if adds != p.surface.adds && !self.program.adds {
-                    adds = p.surface.adds;
+                let how = if windows.is_some() { Some(Adds::ByAlpha) } else { p.surface.adds };
+                if adds != how && !self.program.adds {
+                    adds = how;
                     mix(adds);
                 }
                 // all of track has one shader and is drawn from an alpha of 10 up
@@ -680,6 +687,9 @@ impl Shade {
                     }
                     _ => (0.0, [0.0; 3], [0.0; 3], [0.0; 3]),
                 };
+                if let Some(light) = windows {
+                    (n.glow, n.own, n.sunlit, n.hilight) = ([0.0; 3], light, [0.0; 3], [0.0; 3]);
+                }
                 // its maps matter only where the scene lights it by them, or for where its paint goes
                 let mapped = lit && (n.plain < 0.5 && matches!(self.light, Light::Scene | Light::Track) || self.light == Light::Studio);
                 let [texture, normal, spec, mask, own_env] = p.pictures;
@@ -696,7 +706,8 @@ impl Shade {
                 }
                 pen.draw(&p.mesh, 1);
             }
-            if !writes {
+            // (light alone is drawn among other light that writes no depth either)
+            if !writes && windows.is_none() {
                 unsafe { mq::gl::glDepthMask(1) };
             }
             if adds.is_some() {

@@ -3814,6 +3814,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 if let Some((_, Some(city))) = m.buildings.as_ref().filter(|_| !m.bare && !m.faded) {
                     city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(game.calendar.year as i32));
                 }
+                m.draw_car_windows(matrix, period::cars(game.calendar.year as i32).map(|c| c * atmosphere.night()));
                 if headlights.is_none() {
                     headlights = Some(headlights::Headlights::new().map_err(|e| eprintln!("headlights: {e:#}")).ok());
                 }
@@ -5415,6 +5416,12 @@ impl Models {
             }
         }
         self.cache.draw(solid);
+    }
+
+    /// The lamps of the cars at night, seen through their windows.
+    fn draw_car_windows(&self, view_proj: Mat4, light: [f32; 3]) {
+        let f = smr_game::frustum::Frustum::new(view_proj);
+        self.cache.draw_windows(self.vehicles().filter(|d| d.model.seen_at(&f, d.at)), light);
     }
 
     /// What throws shadows of trains: all that is solid.

@@ -538,6 +538,11 @@ impl ModelCache {
         self.world.draw_over(all);
     }
 
+    /// The light of the windows of cars at night, see [`Shade::draw_windows`].
+    pub fn draw_windows<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>, light: [f32; 3]) {
+        self.world.draw_windows(all, light);
+    }
+
     /// Draw rails in the open.
     pub fn draw_rails<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>) {
         self.rails.draw(all, false);

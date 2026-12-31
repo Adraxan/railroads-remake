@@ -60,9 +60,34 @@ pub fn windows(year: i32) -> [[f32; 4]; 2] {
     std::array::from_fn(|i| std::array::from_fn(|j| a.1[i][j] + (b.1[i][j] - a.1[i][j]) * t))
 }
 
+/// The lamps in the cars, by which one sees the people in them: oil at first, gas from the seventies
+/// on, electric after 1900.
+pub fn cars(year: i32) -> [f32; 3] {
+    const YEARS: [(i32, [f32; 3]); 6] = [
+        (1830, [0.3, 0.19, 0.08]),
+        (1870, [0.42, 0.28, 0.13]),
+        (1890, [0.6, 0.44, 0.24]),
+        (1910, [0.72, 0.58, 0.38]),
+        (1935, [0.85, 0.74, 0.56]),
+        (1960, [0.9, 0.86, 0.76]),
+    ];
+    let k = YEARS.iter().position(|y| y.0 > year).unwrap_or(YEARS.len());
+    let (Some(a), Some(b)) = (k.checked_sub(1).map(|k| YEARS[k]), YEARS.get(k)) else {
+        return YEARS[k.min(YEARS.len() - 1)].1;
+    };
+    let t = (year - a.0) as f32 / (b.0 - a.0) as f32;
+    std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cars_get_brighter_and_whiter() {
+        let c = [1828, 1869, 1900, 1930, 1981].map(cars);
+        assert!(c.windows(2).all(|w| w[0].iter().sum::<f32>() < w[1].iter().sum::<f32>() && w[0][2] / w[0][0] < w[1][2] / w[1][0]), "{c:?}");
+    }
 
     #[test]
     fn light_gets_better_with_the_years() {
