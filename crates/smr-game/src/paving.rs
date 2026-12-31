@@ -1,0 +1,181 @@
+//! The streets of the towns. The original lays the same stones under all of a town; here the ground
+//! knows how far it is to the next house, by which its shader draws a pavement along the walls, a
+//! kerb and a street between the houses.
+
+use crate::earthworks::GRAVEL;
+use crate::world::{SPACING, World};
+use macroquad::prelude::*;
+use std::hash::{Hash, Hasher};
+
+/// The side of the picture of the whole map, and how far from a house it still knows the way.
+const SIDE: usize = 4096;
+pub const FAR: f32 = 160.0;
+/// How far into a house it knows the way back out.
+const IN: f32 = 20.0;
+/// Houses nearer to each other than about three of these share one pavement.
+const JOIN: f32 = 7.0;
+/// How far the square around a landmark goes: whole, and to its end.
+const SQUARE: [f32; 2] = [250.0, 340.0];
+
+/// The ground a house stands on: its corners, one after another.
+pub type Plot = [Vec2; 4];
+
+/// How the streets of the towns are laid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Laid {
+    /// How far from the middle of a large town out to a village there are set stones, pavements with
+    /// a kerb, and asphalt: 0 nowhere, 1 everywhere. Before the stones comes broken stone.
+    pub stones: f32,
+    pub walks: f32,
+    pub asphalt: f32,
+    /// The colour of the stones.
+    pub color: [f32; 3],
+}
+
+pub struct Paving {
+    pub sheet: Texture2D,
+    /// The size of a dot on the map, and half the map's.
+    dot: f32,
+    half: f32,
+    /// Of each town what it was drawn for, and where.
+    towns: Vec<(u64, [usize; 4])>,
+}
+
+impl Paving {
+    pub fn new(world: &World) -> Self {
+        let wide = world.grid as f32 * SPACING;
+        let sheet = Texture2D::from_rgba8(SIDE as u16, SIDE as u16, &vec![0; SIDE * SIDE * 4]);
+        sheet.set_filter(FilterMode::Linear);
+        Self { sheet, dot: wide / SIDE as f32, half: wide / 2.0, towns: Vec::new() }
+    }
+
+    /// One over the width of the map, for the shader.
+    pub fn scale(&self) -> f32 {
+        0.5 / self.half
+    }
+
+    /// Draw the towns anew that have changed; `towns` has the houses of each, `squares` its landmark.
+    pub fn lay(&mut self, world: &World, towns: &[Vec<Plot>], squares: &[Option<[f32; 2]>]) {
+        self.towns.resize(towns.len(), (0, [0; 4]));
+        for ((plots, was), square) in towns.iter().zip(&mut self.towns).zip(squares) {
+            let mut now = std::hash::DefaultHasher::new();
+            plots.iter().flatten().for_each(|p| [p.x.to_bits(), p.y.to_bits()].hash(&mut now));
+            let now = now.finish();
+            if was.0 == now {
+                continue;
+            }
+            let bounds = |p: Vec2| (p + self.half) / self.dot;
+            let low = plots.iter().flatten().copied().reduce(Vec2::min).map_or(Vec2::ZERO, |p| bounds(p - FAR));
+            let high = plots.iter().flatten().copied().reduce(Vec2::max).map_or(Vec2::ZERO, |p| bounds(p + FAR));
+            let clip = |v: f32| (v.max(0.0) as usize).min(SIDE);
+            let mut all = [clip(low.x), clip(low.y), clip(high.x.ceil()), clip(high.y.ceil())];
+            // over what was there before
+            if was.1[2] > was.1[0] {
+                all = [all[0].min(was.1[0]), all[1].min(was.1[1]), all[2].max(was.1[2]), all[3].max(was.1[3])];
+            }
+            let (wide, tall) = (all[2] - all[0], all[3] - all[1]);
+            if wide > 0 && tall > 0 {
+                let from = vec2(all[0] as f32, all[1] as f32) * self.dot - self.half;
+                let near = distances(&together(plots), from, wide, tall, self.dot);
+                let size = (plots.len() as f32 / 60.0).min(1.0) * 255.0;
+                // the middle of the town, and how far most of it reaches
+                let middles = || plots.iter().map(|p| (p[0] + p[2]) / 2.0);
+                let middle = middles().sum::<Vec2>() / plots.len().max(1) as f32;
+                let reach = 1.6 * (middles().map(|p| p.distance_squared(middle)).sum::<f32>() / plots.len().max(1) as f32).sqrt().max(1.0);
+                let mut bytes = Vec::with_capacity(wide * tall * 4);
+                for (k, d) in near.iter().enumerate() {
+                    let p = from + (vec2((k % wide) as f32, (k / wide) as f32) + 0.5) * self.dot;
+                    let on = if *d < FAR { free(world, p) } else { 0.0 };
+                    bytes.extend([
+                        (on * 255.0) as u8,
+                        ((d + IN) / (FAR + IN) * 255.0) as u8,
+                        (size * (1.0 - 0.6 * (p.distance(middle) / reach).min(1.0).powi(2))) as u8,
+                        (square.map_or(0.0, |s| {
+                            let [whole, end] = SQUARE;
+                            ((end - p.distance(s.into())) / (end - whole)).clamp(0.0, 1.0) * size
+                        })) as u8,
+                    ]);
+                }
+                let image = Image { bytes, width: wide as u16, height: tall as u16 };
+                self.sheet.update_part(&image, all[0] as i32, all[1] as i32, wide as i32, tall as i32);
+            }
+            *was = (now, all);
+        }
+    }
+}
+
+/// The houses that make up the town. A hut on its own has no street.
+fn together(plots: &[Plot]) -> Vec<Plot> {
+    plots.iter().filter(|p| in_town(plots, p)).copied().collect()
+}
+
+/// Whether a house has at least two of the others nearby.
+pub fn in_town(plots: &[Plot], house: &Plot) -> bool {
+    const NEARBY: f32 = 260.0;
+    let middle = |p: &Plot| (p[0] + p[2]) / 2.0;
+    plots.iter().filter(|o| middle(o).distance(middle(house)) < NEARBY).count() > 2
+}
+
+/// How much of the ground there can be paved: all but track with its gravel, and water.
+fn free(world: &World, p: Vec2) -> f32 {
+    let last = world.grid - 1;
+    let g = world.to_grid(p.to_array()).map(|v| v.clamp(0.0, last as f32));
+    let [c, r] = g.map(|v| v as usize);
+    let (fx, fy) = (g[0].fract(), g[1].fract());
+    let at = |c: usize, r: usize| {
+        let (c, r) = (c.min(last), r.min(last));
+        f32::from(world.material[world.index(c, r)] != GRAVEL && !world.is_wet(c, r))
+    };
+    let top = at(c, r) * (1.0 - fx) + at(c + 1, r) * fx;
+    let low = at(c, r + 1) * (1.0 - fx) + at(c + 1, r + 1) * fx;
+    top * (1.0 - fy) + low * fy
+}
+
+/// How far it is from each dot to the next house, up to `FAR`; less than nothing inside of one. The
+/// ways to several houses melt into one, so that a row of them has one straight pavement.
+fn distances(plots: &[Plot], from: Vec2, wide: usize, tall: usize, dot: f32) -> Vec<f32> {
+    let mut near = vec![0.0f32; wide * tall];
+    for plot in plots {
+        let (a, along, up) = (plot[0], plot[1] - plot[0], plot[3] - plot[0]);
+        let (long, high) = (along.length(), up.length());
+        let (along, up) = (along.normalize_or_zero(), up.normalize_or_zero());
+        let low = ((plot.iter().copied().reduce(Vec2::min).unwrap() - FAR - from) / dot).max(Vec2::ZERO);
+        let top = ((plot.iter().copied().reduce(Vec2::max).unwrap() + FAR - from) / dot).ceil().max(Vec2::ZERO);
+        for y in low.y as usize..(top.y as usize).min(tall) {
+            for x in low.x as usize..(top.x as usize).min(wide) {
+                let p = from + (vec2(x as f32, y as f32) + 0.5) * dot - a;
+                let (u, v) = (p.dot(along), p.dot(up));
+                let (u, v) = ((-u).max(u - long), (-v).max(v - high));
+                let d = vec2(u.max(0.0), v.max(0.0)).length() + u.max(v).min(0.0);
+                near[y * wide + x] += (-d.max(-IN) / JOIN).exp();
+            }
+        }
+    }
+    near.iter_mut().for_each(|n| *n = (-JOIN * n.ln()).clamp(-IN, FAR));
+    near
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hut_on_its_own_has_no_street() {
+        let house = |x: f32| [vec2(x, 0.0), vec2(x + 80.0, 0.0), vec2(x + 80.0, 60.0), vec2(x, 60.0)];
+        assert_eq!(together(&[0.0, 120.0, 240.0, 900.0].map(house)).len(), 3);
+    }
+
+    #[test]
+    fn the_way_to_the_next_house() {
+        let turned = |p: Vec2| Vec2::from_angle(0.5).rotate(p) + 300.0;
+        let house = [vec2(0.0, 0.0), vec2(100.0, 0.0), vec2(100.0, 50.0), vec2(0.0, 50.0)].map(turned);
+        let near = distances(&[house], Vec2::ZERO, 100, 100, 6.0);
+        let at = |p: Vec2| {
+            let d = turned(p) / 6.0;
+            near[d.y as usize * 100 + d.x as usize]
+        };
+        assert_eq!((at(vec2(50.0, 25.0)), near[0]), (-IN, FAR));
+        assert!((at(vec2(50.0, -40.0)) - 40.0).abs() < 7.0);
+        assert!((at(vec2(140.0, 25.0)) - 40.0).abs() < 7.0);
+    }
+}

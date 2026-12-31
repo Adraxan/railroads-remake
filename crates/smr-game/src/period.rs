@@ -1,6 +1,8 @@
 //! What gave light in which year: the lamps of the trains and the windows of the towns. The years
 //! and what is known of them: `docs/night.md`.
 
+use smr_game::paving::Laid;
+
 /// The lamps an engine has in front.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Lamps {
@@ -68,30 +70,57 @@ pub struct Streets {
     pub share: f32,
     /// How far it goes.
     pub reach: f32,
+    /// How much the lamps melt into one glow over the town, and how little single ones stand out.
+    pub aura: f32,
 }
 
 /// Oil and a few gas lamps at first (Berlin has gas since 1826), gas in every town by and by,
-/// electric light from the eighties on, first where many live.
+/// electric light from the eighties on, first where many live. Bulbs are warm as well; the more lamps
+/// there are, the more the town glows as a whole.
 pub fn streets(year: i32, houses: usize) -> Streets {
-    const YEARS: [(i32, [f32; 5]); 6] = [
-        (1828, [0.2, 0.1, 0.035, 0.1, 60.0]),
-        (1850, [0.26, 0.145, 0.055, 0.22, 72.0]),
-        (1880, [0.33, 0.2, 0.085, 0.36, 85.0]),
-        (1910, [0.4, 0.27, 0.135, 0.5, 100.0]),
-        (1935, [0.46, 0.34, 0.2, 0.62, 115.0]),
-        (1970, [0.52, 0.42, 0.28, 0.72, 125.0]),
+    const YEARS: [(i32, [f32; 6]); 6] = [
+        (1828, [0.2, 0.1, 0.035, 0.1, 60.0, 0.05]),
+        (1850, [0.26, 0.145, 0.055, 0.22, 72.0, 0.15]),
+        (1880, [0.33, 0.2, 0.085, 0.36, 85.0, 0.4]),
+        (1910, [0.38, 0.245, 0.115, 0.52, 100.0, 0.62]),
+        (1935, [0.41, 0.28, 0.14, 0.68, 115.0, 0.82]),
+        (1970, [0.44, 0.31, 0.165, 0.8, 125.0, 1.0]),
     ];
     // a village is some years behind a city
     let year = year - (20.0 * (1.0 - houses as f32 / 40.0).clamp(0.0, 1.0)) as i32;
     let k = YEARS.iter().position(|y| y.0 > year).unwrap_or(YEARS.len());
-    let [r, g, b, share, reach] = match (k.checked_sub(1).map(|k| YEARS[k]), YEARS.get(k)) {
+    let [r, g, b, share, reach, aura] = match (k.checked_sub(1).map(|k| YEARS[k]), YEARS.get(k)) {
         (Some(a), Some(b)) => {
             let t = (year - a.0) as f32 / (b.0 - a.0) as f32;
             std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t)
         }
         _ => YEARS[k.min(YEARS.len() - 1)].1,
     };
-    Streets { color: [r, g, b], share, reach }
+    Streets { color: [r, g, b], share, reach, aura }
+}
+
+/// Stone and pavements begin in the middle of the large towns. Europe has them early, and keeps the
+/// stones of its old towns; America lays granite blocks, from the seventies on much brick, and then
+/// more asphalt. That starts with a few streets of the capitals, about 1870 to 1877.
+pub fn paving(year: i32, europe: bool) -> Laid {
+    let from = |first: i32, last: i32| ((year - first) as f32 / (last - first) as f32).clamp(0.0, 1.0);
+    if europe {
+        Laid {
+            stones: 0.45 + 0.5 * from(1828, 1900),
+            walks: 0.15 + 0.75 * from(1828, 1910),
+            asphalt: 0.55 * from(1876, 1955),
+            color: [0.150, 0.130, 0.098],
+        }
+    } else {
+        let brick = 0.6 * from(1875, 1900);
+        let mix = |stone: f32, red: f32| stone + (red - stone) * brick;
+        Laid {
+            stones: 0.1 + 0.75 * from(1835, 1905),
+            walks: 0.05 + 0.85 * from(1835, 1910),
+            asphalt: 0.95 * from(1875, 1950),
+            color: [mix(0.145, 0.20), mix(0.128, 0.092), mix(0.100, 0.060)],
+        }
+    }
 }
 
 /// How bright the lenses of signals are at night: an oil lamp behind coloured glass, electric from
@@ -128,6 +157,23 @@ mod tests {
         let all: Vec<Streets> = [1700, 1828, 1869, 1900, 1930, 1981].map(|y| streets(y, 100)).to_vec();
         assert!(all.windows(2).all(|w| w[0].share <= w[1].share && w[0].color[1] <= w[1].color[1] && w[0].reach <= w[1].reach), "{all:?}");
         assert!(streets(1869, 5).share < streets(1869, 100).share);
+    }
+
+    #[test]
+    fn streets_are_laid_by_and_by() {
+        for europe in [true, false] {
+            let all = [1700, 1828, 1869, 1900, 1930, 1981].map(|y| paving(y, europe));
+            assert!(
+                all.windows(2).all(|w| [|p: Laid| p.stones, |p: Laid| p.walks, |p: Laid| p.asphalt]
+                    .iter()
+                    .all(|of| of(w[0]) <= of(w[1]) && of(w[1]) <= 1.0)),
+                "{all:?}"
+            );
+        }
+        assert!(paving(1869, true).stones > paving(1869, false).stones);
+        // nowhere before the first in the capitals, and old towns keep their stones
+        assert_eq!((paving(1869, true).asphalt, paving(1869, false).asphalt), (0.0, 0.0));
+        assert!(paving(1981, true).asphalt < 0.6);
     }
 
     #[test]

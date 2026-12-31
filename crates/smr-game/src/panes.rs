@@ -12,8 +12,9 @@ const LARGEST: usize = 1100;
 const AROUND: usize = 10;
 
 /// Write the numbers of the windows into the alpha of the mask, 40 to 255, and 0 far from any.
-pub fn number(levels: &mut [Rgba]) {
-    let Some(first) = levels.first_mut() else { return };
+/// Whether there are any.
+pub fn number(levels: &mut [Rgba]) -> bool {
+    let Some(first) = levels.first_mut() else { return false };
     let (w, h) = (first.width as i32, first.height as i32);
     let pane: Vec<bool> = first.pixels.chunks_exact(4).map(|p| p[0].max(p[1]).max(p[2]) >= PANE).collect();
     let mut of = vec![0u8; pane.len()];
@@ -44,6 +45,7 @@ pub fn number(levels: &mut [Rgba]) {
             edge.extend(window);
         }
     }
+    let any = !edge.is_empty();
     // the wall around a window takes its number, for the light that falls on it
     for _ in 0..AROUND {
         let mut next = Vec::new();
@@ -77,6 +79,7 @@ pub fn number(levels: &mut [Rgba]) {
         }
         level.pixels.chunks_exact_mut(4).zip(&of).for_each(|(p, &n)| p[3] = n);
     }
+    any
 }
 
 #[cfg(test)]

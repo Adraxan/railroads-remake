@@ -39,6 +39,8 @@ pub struct Options {
     pub weather: usize,
     pub intensity: f32,
     pub lamps: bool,
+    /// Towns have streets and show how large they are.
+    pub grand: bool,
     /// The report pages are smoked glass over the map.
     pub glass: bool,
     pub anisotropy: u8,
@@ -123,6 +125,7 @@ impl Default for Options {
             weather: 0,
             intensity: 0.65,
             lamps: true,
+            grand: false,
             glass: false,
             anisotropy: 1,
             mirror_quality: 0,
@@ -588,6 +591,7 @@ const SECTIONS: [Section; 9] = [
                 |o| o.daylight.min(6),
                 |o, k| o.daylight = k,
             ),
+            Row::Check("Grand Cities", "Streets and squares by the year, and cities that show their rank.", |o| &mut o.grand),
             Row::Check("Town Lights", "Lit windows, streets, trains and signals after sunset, by the year.", |o| &mut o.lamps),
             Row::Check("Smoked Glass", "Report pages are dark glass that shows the map, a little darker at night.", |o| &mut o.glass),
             Row::Choice(

@@ -108,7 +108,7 @@ pub struct ModelCache {
     /// The instanced shader's pipeline, compiled once.
     instancing: Option<[Line; 4]>,
     /// The masks of buildings with their windows numbered.
-    panes: HashMap<String, Texture2D>,
+    panes: HashMap<String, (Texture2D, bool)>,
     room: Option<Room>,
 }
 
@@ -685,7 +685,12 @@ void main() {
         vec3 faces = floor(normalize(nrm) * 1.5 + 0.5);
         float own = fract(e.a * 7.31 + house + dot(again, vec2(0.37, 0.61)) + dot(faces, vec3(0.23, 0.41, 0.0)));
         float lit = step(0.1, e.a) * smoothstep(0.0, 0.02, night * glim.a - own);
-        float pane = smoothstep(0.08, 0.3, e.r);
+        // The light comes from within: bars and frame stand dark before it, the middle of the room is
+        // brighter than its corners, and hardly any falls on the wall outside.
+        float close = 1.0 - smoothstep(0.6, 2.2, small);
+        float pane = smoothstep(mix(0.08, 0.2, close), mix(0.3, 0.42, close), e.r);
+        float deep = textureLod(EnvMask, uv, 2.6).r;
+        pane *= mix(1.0, 0.5 + 1.0 * smoothstep(0.06, 0.34, deep), close);
         float wall = textureLod(EnvMask, uv, 3.6).r;
         float kind = fract(own * 17.0 + house * 3.0);
         vec3 c = bright.a * mix(glim.rgb, bright.rgb, kind) * (0.65 + 0.35 * fract(kind * 9.0));
@@ -695,9 +700,17 @@ void main() {
         c = mix(c, bright.a * 0.82 * mix(glim.rgb, bright.rgb, 0.5), far);
         // the lamps of the street reach the foot of the walls, here more and there less
         float some = 0.6 + 0.4 * sin(at.x * 0.043 + house * 6.0) * sin(at.y * 0.043 + house * 9.0);
-        float foot = exp(-max(high, 0.0) / street.a) * some * (1.0 - 0.6 * abs(normalize(nrm).z));
+        float up = max(high, 0.0);
+        float foot = 0.7 * exp(-up / 70.0) * some * (1.0 - 0.45 * street.a);
+        // and the glow of all of them together goes far up
+        // a monument has no lamps on its walls, only the lanterns before it
+        foot *= mix(0.45, 1.0, weights.x);
+        lit *= weights.x;
+        foot = (foot + 0.3 * street.a * exp(-up / 260.0)) * (1.0 - 0.6 * abs(normalize(nrm).z));
         vec3 wet = texture2D(tex0, uv).rgb * col.rgb * street.rgb * foot;
-        frag = vec4(c * lit * (0.95 * pane + 0.5 * wall) + wet, 1.0);
+        // the glass is painted blue and only light can be added: leave that much blue out of it
+        c = max(c - vec3(0.0, 0.03, 0.22) * close, 0.0);
+        frag = vec4(c * lit * (pane + mix(0.4, 0.07, close) * wall) + wet, 1.0);
         return;
     }
     vec4 t = weights.x * texture2D(tex0, uv);
@@ -760,7 +773,7 @@ struct InstUniforms {
     chosen: f32,
     night: f32,
     windows: [[f32; 4]; 2],
-    /// The light of the streets, and how high up the walls it goes.
+    /// The light of the streets, and how much of it is one glow over the town.
     street: [f32; 4],
 }
 
@@ -771,6 +784,8 @@ struct InstDraw {
     pictures: [u32; 9],
     group: usize,
     weights: [f32; 4],
+    /// It has windows; a monument has none.
+    windows: bool,
 }
 
 /// The instances of one model; the GPU buffer holds those in view.
@@ -924,13 +939,20 @@ impl ModelCache {
     }
 
     /// The mask of a building with its windows numbered.
-    fn panes(&mut self, assets: &Assets, name: &str) -> Option<Texture2D> {
+    fn panes(&mut self, assets: &Assets, name: &str) -> Option<(Texture2D, bool)> {
         if !self.panes.contains_key(name) {
             let mut levels = decode_texture(assets, name)?;
-            crate::panes::number(&mut levels);
-            self.panes.insert(name.to_string(), crate::scene3d::upload_levels(&levels, true));
+            let any = crate::panes::number(&mut levels);
+            self.panes.insert(name.to_string(), (crate::scene3d::upload_levels(&levels, true), any));
         }
         self.panes.get(name).cloned()
+    }
+
+    /// Whether a building has windows, which a monument has not.
+    pub fn has_windows(&mut self, assets: &Assets, nif: &str) -> bool {
+        let masks: Vec<String> =
+            self.parsed(assets, nif).map_or(Vec::new(), |m| m.parts.iter().filter_map(|p| p.env_mask.clone()).collect());
+        masks.iter().any(|name| self.panes(assets, name).is_some_and(|p| p.1))
     }
 
     /// Upload instance groups; models that fail to load are skipped.
@@ -950,6 +972,7 @@ impl ModelCache {
             if clutter {
                 mode = 0.0;
             }
+            let windows = !clutter && self.has_windows(assets, &g.nif);
             let mut prepared = Vec::new();
             for p in &m.parts {
                 let (slots, weights, maps) = match &g.shading {
@@ -962,7 +985,7 @@ impl ModelCache {
                     }
                     InstShading::City => {
                         let (own, mut maps) = self.pictures(assets, p, None);
-                        if let Some(t) = p.env_mask.as_deref().and_then(|name| self.panes(assets, name)) {
+                        if let Some((t, _)) = p.env_mask.as_deref().and_then(|name| self.panes(assets, name)) {
                             maps = Maps::new([maps[0].clone(), maps[1].clone(), t, maps[3].clone()]);
                         }
                         ([own, white.clone(), white.clone(), white.clone()], [1.0, 0.0, 0.0, 0.0], maps)
@@ -993,6 +1016,7 @@ impl ModelCache {
                     pictures,
                     group: sets.len() - 1,
                     weights,
+                    windows,
                 });
             }
         }
@@ -1059,7 +1083,8 @@ impl Instanced {
                 pen.numbers(&InstUniforms {
                     mvp: view_proj,
                     sun: crate::light::direction(),
-                    weights: d.weights,
+                    // (of its light the shader is told whether it has windows)
+                    weights: if pipeline == 3 { [f32::from(d.windows), 0.0, 0.0, 0.0] } else { d.weights },
                     mode: if pipeline == 3 { 2.0 } else { self.mode },
                     cam: cam.to_array(),
                     solid,

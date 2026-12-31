@@ -24,7 +24,18 @@ Everything that shines is looked up by the year of the game and the continent of
 An old engine that still runs is given newer lamps after some twenty years. The dates are rounded, and where nothing certain was found the
 gentler light was chosen.
 
+## Streets and cities by the year
+The option "Grand Cities" gives the towns streets, and lets the large ones show their rank: the houses rise a little towards the middle,
+the landmark is larger and stands on a paved square. Where the houses stand and all of the game stays as it was.
+
+Streets begin as earth. Broken stone comes first, then set stones and pavements with a kerb, from the middle of the large towns outwards.
+Europe has them earlier and keeps the stones of its old towns; America gets brick from the 1870s on. Asphalt starts in the 1870s with the
+first streets of the largest cities. The shares by year are in `period::paving`; how wide a pavement is (about a fifth of the way between
+two houses) is an estimate.
+
 ## How it is drawn
+- **Pavements.** One picture of the whole map knows how far it is from each spot to the next house (`paving.rs`), and the shader of the
+  ground draws pavement, kerb, gutter and street from it. Only towns that change are drawn anew.
 
 - **Windows.** The masks of what mirrors on a building are black but for its panes, so they tell where light can come from. Every window
   gets a number of its own there, by which some are lit and others dark ([`panes.rs`](../crates/smr-game/src/panes.rs)).

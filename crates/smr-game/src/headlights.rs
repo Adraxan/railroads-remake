@@ -126,7 +126,7 @@ impl Headlights {
             let size = (to.length() * 0.011).clamp(30.0, 75.0);
             let to = to.normalize_or_zero();
             let facing = to.dot(l.ahead).max(0.0).sqrt();
-            let c = if l.go { [0.16, 0.85, 0.42] } else { [1.0, 0.15, 0.07] };
+            let c = if l.go { [0.34, 0.8, 0.27] } else { [1.0, 0.2, 0.07] };
             let color = Color::new(c[0], c[1], c[2], 0.55 * strength * facing);
             let right = to.cross(Vec3::Z).normalize_or_zero();
             let up = right.cross(to);
