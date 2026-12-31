@@ -100,6 +100,15 @@ const BEHIND: &[(&str, Range<i32>, Family, u8)] = &[
     ("BoBoBo_RE66", 1950..i32::MAX, Family::LateEurope, TOP),
 ];
 
+/// The same for two engines of the mod SMR Intercontinental. Its BNSF engines have cars of their own.
+const BEHIND_OF_SMRI: &[(&str, Range<i32>, Family, u8)] = &[
+    ("santafe_superchief_red", 1935..i32::MAX, Family::Silver, HIGH),
+    ("santafe_superchief_black", 1935..i32::MAX, Family::Silver, HIGH),
+    ("santafe_superchief_green", 1935..i32::MAX, Family::Silver, HIGH),
+    ("santafe_superchief_yellow", 1935..i32::MAX, Family::Silver, HIGH),
+    ("EMD_GP7", 1935..i32::MAX, Family::Silver, MEDIUM),
+];
+
 /// Styles of the wooden cars: `car_variant` finds the game's first cars by this one.
 pub const WOOD: &str = "_wood";
 const WOOD_ON_BOGIES: &str = "_wood_bogies";
@@ -132,7 +141,7 @@ impl Family {
 
     fn row(engine: &crate::world::Engine) -> Option<&'static (&'static str, Range<i32>, Self, u8)> {
         let model = crate::assets::stem(&engine.kfm).rsplit(['/', '\\']).next().unwrap_or_default();
-        BEHIND.iter().find(|(name, came, ..)| model.eq_ignore_ascii_case(name) && came.contains(&engine.year))
+        BEHIND.iter().chain(BEHIND_OF_SMRI).find(|(name, came, ..)| model.eq_ignore_ascii_case(name) && came.contains(&engine.year))
     }
 
     /// How high its cars are behind an engine.

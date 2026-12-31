@@ -7650,6 +7650,11 @@ pub(crate) mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert!(short.is_empty(), "couplings: {short:?}");
+        // the Super Chiefs and the GP7 pull our steel cars, the BNSF engines keep their own
+        let steel = |e: &&crate::world::Engine| crate::steel::Family::behind(e, 1950) == Some(crate::steel::Family::Silver);
+        let steel: Vec<&str> = g.world.engines[plain.engines.len()..].iter().filter(steel).map(|e| e.kfm.as_str()).collect();
+        assert_eq!(steel.len(), 6, "{steel:?}");
+        assert!(steel.iter().all(|kfm| kfm.contains("superchief") || *kfm == "EMD_GP7.kfm"), "{steel:?}");
         let assets = crate::assets::Assets::open(&install).unwrap();
         for e in &g.world.engines {
             let acts = crate::actors::Body::load(&assets, &e.kfm, &crate::gait::EVENTS).unwrap().acts;
