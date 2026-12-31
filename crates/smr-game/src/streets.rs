@@ -160,7 +160,8 @@ impl Streets {
         let frustum = Frustum::new(camera.matrix());
         gl_use_material(&self.paint);
         for t in self.towns.iter().filter(|t| frustum.sees_sphere(t.middle, t.reach)) {
-            let [r, g, b] = on_the_ground(light.color).map(|c| c * strength);
+            // the more the lamps melt into one glow, the less each of them dazzles
+            let [r, g, b] = on_the_ground(light.color).map(|c| c * strength * (1.0 - 0.3 * light.aura));
             for piece in &t.ground {
                 let vertices = piece
                     .vertices
@@ -407,8 +408,8 @@ mod tests {
     #[test]
     fn a_wall_against_another_house_has_no_lamps() {
         let next = HOUSE.map(|p| p + vec2(200.0, 0.0));
-        let lamps = crate::period::Streets { color: [1.0; 3], share: 1.0, reach: 40.0 };
-        let (low, wide, _, dots) = picture(&[HOUSE, next], &lamps).unwrap();
+        let lamps = crate::period::Streets { color: [1.0; 3], share: 1.0, reach: 40.0, aura: 0.0 };
+        let (low, wide, _, dots) = picture(&[HOUSE, next], &[], &[], &lamps).unwrap();
         let d = (vec2(200.0, 100.0) - low) / DOT;
         assert_eq!(dots[d.y as usize * wide + d.x as usize], 0);
     }
