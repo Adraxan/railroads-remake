@@ -101,9 +101,9 @@ impl Headlights {
         self.ground.set_uniform("ground", 1.0f32);
         gl_use_material(&self.ground);
         for l in &seen {
-            // (what is there is at most doubled by one)
+            // (what is there is at most doubled by one; the night leaves little of it)
             let pool = pool(l, world, camera.position, light(l, l.kind.beam));
-            for _ in 0..2 {
+            for _ in 0..3 {
                 draw_mesh(&pool);
             }
         }

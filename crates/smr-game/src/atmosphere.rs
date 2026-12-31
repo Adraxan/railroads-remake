@@ -72,7 +72,7 @@ impl Sky {
                 pipeline_params: miniquad::PipelineParams {
                     color_blend: Some(miniquad::BlendState::new(
                         miniquad::Equation::Add,
-                        miniquad::BlendFactor::One,
+                        miniquad::BlendFactor::Value(miniquad::BlendValue::DestinationColor),
                         miniquad::BlendFactor::Value(miniquad::BlendValue::SourceAlpha),
                     )),
                     ..Default::default()
@@ -83,10 +83,12 @@ impl Sky {
         let n = self.night;
         DIM.with(|dim| {
             if let Some(dim) = dim {
-                // what is left of the picture goes into the alpha
+                // what is left of the red goes into the alpha, what green and blue keep beyond it into the colour
+                let left = |r: f32, g: f32, b: f32| Color::new(0.0, (g - r) * n, (b - r) * n, 1.0 - (1.0 - r) * n);
                 gl_use_material(dim);
-                gradient(Color::new(0.004 * n, 0.011 * n, 0.04 * n, 1.0 - 0.64 * n), Color::new(0.004 * n, 0.011 * n, 0.032 * n, 1.0 - 0.58 * n));
+                gradient(left(0.23, 0.25, 0.42), left(0.28, 0.30, 0.46));
                 gl_use_default_material();
+                gradient(Color::new(0.03, 0.07, 0.2, 0.10 * n), Color::new(0.03, 0.07, 0.18, 0.06 * n));
             } else {
                 gradient(Color::new(0.025, 0.055, 0.19, 0.67 * n), Color::new(0.025, 0.07, 0.15, 0.56 * n));
             }

@@ -25,9 +25,9 @@ pub fn lamps(built: i32, now: i32, europe: bool) -> Lamps {
     let (oil, electric, sealed) = ([1.0, 0.62, 0.28], [1.0, 0.84, 0.6], [1.0, 0.93, 0.8]);
     let year = built.max(now - KEPT);
     let (color, glow, beam, reach, at) = match (year, europe) {
-        (..1840, _) => (oil, 0.5, 0.1, 1.0, LANTERN),
+        (..1840, _) => (oil, 0.55, 0.14, 1.0, LANTERN),
         // signals to be seen by, that hardly light the track
-        (..1920, true) => (oil, 0.75, 0.2, 1.6, BEAM),
+        (..1920, true) => (oil, 0.8, 0.27, 1.8, BEAM),
         (..1957, true) => (electric, 0.85, 0.4, 2.2, BEAM),
         (_, true) => (sealed, 1.0, 0.75, 3.4, THREE),
         // one large lamp with a mirror, to see by
