@@ -877,7 +877,8 @@ fn instancing() -> Option<[Line; 4]> {
         solid(),
         mq::PipelineParams { color_write: (false, false, false, false), ..solid() },
         mq::PipelineParams { color_blend: Some(over), ..solid() },
-        mq::PipelineParams { color_blend: Some(adds), depth_write: false, ..solid() },
+        // (`headlights::behind` keeps it from writing depth: without `depth_write` miniquad tests none either)
+        mq::PipelineParams { color_blend: Some(adds), ..solid() },
     ];
     let vs = [crate::light::VS_HEAD, GLSL_PACKED, INST_VS].concat();
     Line::all(&vs, &fs, &takes, params).map_err(|e| eprintln!("instanced shader: {e:#}")).ok()

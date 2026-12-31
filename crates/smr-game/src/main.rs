@@ -3808,7 +3808,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         atmosphere.draw(&opts);
         // lights go over the dark of the night, behind whatever stands before them
         if opts.lamps && atmosphere.night() > 0.0 {
-            set_camera(&camera);
+            headlights::behind(&camera, || {
             if let Some(m) = &models {
                 if let Some((_, Some(city))) = m.buildings.as_ref().filter(|_| !m.bare && !m.faded) {
                     city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(game.calendar.year as i32));
@@ -3820,7 +3820,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     h.draw(&m.lamps, &game.world, &camera, atmosphere.night());
                 }
             }
-            set_default_camera();
+            });
         }
         // what the painting window covers does not see the mouse
         let pointer = mouse;

@@ -78,7 +78,8 @@ impl Headlights {
                 MaterialParams {
                     pipeline_params: PipelineParams {
                         depth_test: Comparison::LessOrEqual,
-                        depth_write: false,
+                        // (see `behind`)
+                        depth_write: true,
                         color_blend: Some(BlendState::new(Equation::Add, from, BlendFactor::One)),
                         ..Default::default()
                     },
@@ -125,6 +126,17 @@ impl Headlights {
         }
         gl_use_default_material();
     }
+}
+
+/// Draws lights behind whatever stands before them, and leaves the depth of the picture as it is.
+/// miniquad turns the test of depth off for a pipeline that writes none, so those of lights say they do.
+pub fn behind(camera: &Camera3D, draw: impl FnOnce()) {
+    set_camera(camera);
+    unsafe { miniquad::gl::glDepthMask(0) };
+    draw();
+    // (this draws what is waiting)
+    set_default_camera();
+    unsafe { miniquad::gl::glDepthMask(1) };
 }
 
 /// The light on the ground ahead, over hills and embankments.
