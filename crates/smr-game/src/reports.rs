@@ -1179,7 +1179,7 @@ impl Reports {
             && let Some(t) = tex.get("report_datepointer.tga")
         {
             let y = (y - (t.height() * 0.5).floor()).max(room.y);
-            draw_texture(&t, room.x, y, WHITE);
+            draw_texture(&t, room.x, y, glass::steel(WHITE));
             line(&now.to_string(), room.x + 8.0, y + (t.height() * 0.5).floor() - 8.0, SMALL, INK, At::Left);
         }
         self.clip(None);
