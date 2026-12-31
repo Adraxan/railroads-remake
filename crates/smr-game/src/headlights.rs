@@ -5,24 +5,24 @@ use macroquad::prelude::*;
 use smr_game::direct::Paint;
 use smr_game::world::World;
 
-/// Where the light of an engine is, which way it shines, and how long the engine is.
-#[derive(Clone, Copy)]
+/// The lamps of an engine: the middle of its front, which way they shine, and how long the engine is.
 pub struct Lamp {
     pub at: Vec3,
+    pub kind: crate::period::Lamps,
+    /// Where each of them is, and its size.
+    pub each: Vec<(Vec3, f32)>,
     pub ahead: Vec3,
     pub long: f32,
     /// The height of the rails below it.
     pub rails: f32,
 }
 
-/// How high the lamp is on an engine, of its height without the chimney's top; engines on which
-/// that looks wrong go here, by a part of their file's name.
-const HIGH: f32 = 0.62;
+/// Engines on which the lamps look too high or too low, by a part of their name, and by how much.
 const OTHERS: &[(&str, f32)] = &[];
 
-pub fn height(file: &str) -> f32 {
-    let file = file.to_lowercase();
-    OTHERS.iter().find(|(name, _)| file.contains(name)).map_or(HIGH, |o| o.1)
+pub fn raised(name: &str) -> f32 {
+    let name = name.to_lowercase();
+    OTHERS.iter().find(|(part, _)| name.contains(part)).map_or(1.0, |o| o.1)
 }
 
 const VS: &str = r#"#version 150
@@ -96,27 +96,27 @@ impl Headlights {
             return;
         }
         let frustum = smr_game::frustum::Frustum::new(camera.matrix());
-        let warm = |s: f32| Color::new(1.0, 0.84, 0.58, s * strength);
+        let light = |l: &Lamp, s: f32| Color::new(l.kind.color[0], l.kind.color[1], l.kind.color[2], s * strength);
         let seen: Vec<&Lamp> = lamps.iter().filter(|l| frustum.sees_sphere(l.at + l.ahead * l.long * 2.0, l.long * 3.0)).collect();
         self.ground.set_uniform("ground", 1.0f32);
         gl_use_material(&self.ground);
         for l in &seen {
             // (what is there is at most doubled by one)
-            let pool = pool(l, world, warm(0.7));
+            let pool = pool(l, world, light(l, l.kind.beam));
             for _ in 0..2 {
                 draw_mesh(&pool);
             }
         }
         self.glow.set_uniform("ground", 0.0f32);
         gl_use_material(&self.glow);
-        for l in &seen {
+        for (l, &(at, size)) in seen.iter().flat_map(|l| l.each.iter().map(move |e| (l, e))) {
             // seen from behind, the engine is in the way
-            let to = (camera.position - l.at).normalize_or_zero();
+            let to = (camera.position - at).normalize_or_zero();
             let facing = (to.dot(l.ahead) * 0.5 + 0.6).clamp(0.12, 1.0);
             let right = to.cross(Vec3::Z).normalize_or_zero();
             let up = right.cross(to);
-            let r = l.long * 0.3;
-            let corner = |x: f32, y: f32| Vertex::new2(l.at + to * l.long * 0.04 + (right * x + up * y) * r, vec2(x, y), warm(facing));
+            let r = l.long * 0.3 * size;
+            let corner = |x: f32, y: f32| Vertex::new2(at + to * l.long * 0.04 + (right * x + up * y) * r, vec2(x, y), light(l, facing * l.kind.glow));
             draw_mesh(&Mesh {
                 vertices: vec![corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)],
                 indices: vec![0, 1, 2, 0, 2, 3],
@@ -139,9 +139,9 @@ fn pool(l: &Lamp, world: &World, color: Color) -> Mesh {
         let wide = l.long * (0.16 + 0.75 * t);
         for j in 0..=ACROSS {
             let s = j as f32 / ACROSS as f32 * 2.0 - 1.0;
-            let p = l.at.truncate() + flat * (t * l.long * 4.0) + side * (s * wide);
+            let p = l.at.truncate() + flat * (t * l.long * l.kind.reach) + side * (s * wide);
             let ground = world.height_at(p.to_array()) + 3.0;
-            let track = l.rails + l.ahead.z * t * l.long * 4.0 + 3.0;
+            let track = l.rails + l.ahead.z * t * l.long * l.kind.reach + 3.0;
             let z = if (s * wide).abs() < l.long * 0.2 { ground.max(track) } else { ground };
             // the farther below the lamp, the less gets there
             let left = (1.0 - (l.rails - z).max(0.0) / l.long).clamp(0.0, 1.0);
@@ -165,7 +165,7 @@ fn pool(l: &Lamp, world: &World, color: Color) -> Mesh {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn an_engine_nobody_listed_has_a_lamp_too() {
-        assert_eq!(super::height("SomeModsEngine.kfm"), super::HIGH);
+    fn an_engine_nobody_listed_has_its_lamps_where_they_belong() {
+        assert_eq!(super::raised("Engine of some mod"), 1.0);
     }
 }

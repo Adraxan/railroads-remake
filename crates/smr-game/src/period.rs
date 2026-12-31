@@ -1,0 +1,79 @@
+//! What gave light in which year: the lamps of the trains and the windows of the towns. The years
+//! and where they are from: `HISTORY.md` of this version.
+
+/// The lamps an engine has in front.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Lamps {
+    pub color: [f32; 3],
+    /// How bright the lamps are to look at, and the light they throw on the track.
+    pub glow: f32,
+    pub beam: f32,
+    /// How far that goes, in lengths of the engine.
+    pub reach: f32,
+    /// Where they are: aside, in halves of its width, and up, in heights; and their size.
+    pub at: &'static [(f32, f32, f32)],
+}
+
+/// An engine is given better lamps in time: it has those that were new so many years ago at least.
+const KEPT: i32 = 20;
+
+pub fn lamps(built: i32, now: i32, europe: bool) -> Lamps {
+    const BEAM: &[(f32, f32, f32)] = &[(-0.55, 0.24, 0.5), (0.55, 0.24, 0.5)];
+    const THREE: &[(f32, f32, f32)] = &[(-0.55, 0.24, 0.6), (0.55, 0.24, 0.6), (0.0, 0.72, 0.6)];
+    const LANTERN: &[(f32, f32, f32)] = &[(0.0, 0.3, 0.4)];
+    const ONE: &[(f32, f32, f32)] = &[(0.0, 0.7, 0.9)];
+    let (oil, electric, sealed) = ([1.0, 0.62, 0.28], [1.0, 0.84, 0.6], [1.0, 0.93, 0.8]);
+    let year = built.max(now - KEPT);
+    let (color, glow, beam, reach, at) = match (year, europe) {
+        (..1840, _) => (oil, 0.5, 0.1, 1.0, LANTERN),
+        // signals to be seen by, that hardly light the track
+        (..1920, true) => (oil, 0.75, 0.2, 1.6, BEAM),
+        (..1957, true) => (electric, 0.85, 0.4, 2.2, BEAM),
+        (_, true) => (sealed, 1.0, 0.75, 3.4, THREE),
+        // one large lamp with a mirror, to see by
+        (..1905, false) => (oil, 0.85, 0.42, 2.4, ONE),
+        (..1935, false) => (electric, 1.0, 0.7, 3.4, ONE),
+        (_, false) => (sealed, 1.0, 0.85, 4.2, ONE),
+    };
+    Lamps { color, glow, beam, reach, at }
+}
+
+/// The windows of a year: the darkest and the lightest colour with the part of them that is lit
+/// late in the evening, and how bright they are.
+pub fn windows(year: i32) -> [[f32; 4]; 2] {
+    const YEARS: [(i32, [[f32; 4]; 2]); 5] = [
+        // candles and oil
+        (1830, [[1.0, 0.46, 0.14, 0.22], [1.0, 0.58, 0.24, 0.6]]),
+        // kerosene and gas
+        (1870, [[1.0, 0.5, 0.17, 0.36], [1.0, 0.67, 0.33, 0.78]]),
+        // brighter gas, the first bulbs
+        (1900, [[1.0, 0.57, 0.23, 0.44], [1.0, 0.78, 0.46, 0.9]]),
+        // electric
+        (1930, [[1.0, 0.65, 0.33, 0.52], [1.0, 0.86, 0.6, 1.0]]),
+        (1970, [[1.0, 0.73, 0.43, 0.6], [1.0, 0.95, 0.84, 1.0]]),
+    ];
+    let k = YEARS.iter().position(|y| y.0 > year).unwrap_or(YEARS.len());
+    let (Some(a), Some(b)) = (k.checked_sub(1).map(|k| YEARS[k]), YEARS.get(k)) else {
+        return YEARS[k.min(YEARS.len() - 1)].1;
+    };
+    let t = (year - a.0) as f32 / (b.0 - a.0) as f32;
+    std::array::from_fn(|i| std::array::from_fn(|j| a.1[i][j] + (b.1[i][j] - a.1[i][j]) * t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_gets_better_with_the_years() {
+        for europe in [true, false] {
+            let beams: Vec<f32> = [1830, 1869, 1930, 1960].map(|y| lamps(y, y, europe).beam).to_vec();
+            assert!(beams.is_sorted(), "{beams:?}");
+        }
+        // an old engine still running gets new lamps
+        assert_eq!(lamps(1852, 1980, true), lamps(1960, 1960, true));
+        assert_eq!(lamps(1957, 1957, true).at.len(), 3);
+        let share: Vec<f32> = [1700, 1830, 1869, 1885, 1950, 2100].map(|y| windows(y)[0][3]).to_vec();
+        assert!(share.is_sorted(), "{share:?}");
+    }
+}

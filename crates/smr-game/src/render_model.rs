@@ -651,17 +651,19 @@ uniform vec3 sun;
 uniform float mode;
 uniform float solid;
 uniform float night;
+uniform vec4 glim;
+uniform vec4 bright;
 flat varying float house;
 void main() {
     if (mode > 1.5) {
         // the light of its windows alone, see panes.rs
         vec4 e = texture2D(EnvMask, uv);
         float own = fract(e.a * 7.31 + house);
-        float lit = step(0.1, e.a) * smoothstep(0.0, 0.06, night * 0.55 - own);
+        float lit = step(0.1, e.a) * smoothstep(0.0, 0.06, night * glim.a - own);
         float pane = smoothstep(0.08, 0.3, e.r);
         float wall = textureLod(EnvMask, uv, 3.6).r;
         float kind = fract(own * 17.0 + house * 3.0);
-        vec3 c = mix(vec3(1.0, 0.55, 0.2), vec3(1.0, 0.8, 0.46), kind) * (0.65 + 0.35 * fract(kind * 9.0));
+        vec3 c = bright.a * mix(glim.rgb, bright.rgb, kind) * (0.65 + 0.35 * fract(kind * 9.0));
         frag = vec4(c * lit * (0.95 * pane + 0.5 * wall), 1.0);
         return;
     }
@@ -724,6 +726,7 @@ struct InstUniforms {
     solid: f32,
     chosen: f32,
     night: f32,
+    windows: [[f32; 4]; 2],
 }
 
 struct InstDraw {
@@ -840,6 +843,8 @@ fn instancing() -> Option<[Line; 4]> {
         mq::UniformDesc::new("solid", mq::UniformType::Float1),
         mq::UniformDesc::new("chosen", mq::UniformType::Float1),
         mq::UniformDesc::new("night", mq::UniformType::Float1),
+        mq::UniformDesc::new("glim", mq::UniformType::Float4),
+        mq::UniformDesc::new("bright", mq::UniformType::Float4),
     ];
     let over = mq::BlendState::new(
         mq::Equation::Add,
@@ -969,9 +974,10 @@ impl Instanced {
         self.draw_pass(view_proj, eye.unwrap_or_default(), 0, if eye.is_some() { 1.0 } else { -1.0 }, None);
     }
 
-    /// The light of its windows, added to the picture; `night` of 0 to 1 many are lit.
-    pub fn draw_lit(&self, view_proj: Mat4, eye: Vec3, night: f32) {
-        self.pass(view_proj, eye, 3, 1.0, None, night);
+    /// The light of its windows, added to the picture: `night` of 0 to 1, and what they are like
+    /// (the darkest with the part that is lit, the lightest with how bright they are).
+    pub fn draw_lit(&self, view_proj: Mat4, eye: Vec3, night: f32, windows: [[f32; 4]; 2]) {
+        self.pass(view_proj, eye, 3, 1.0, None, (night, windows));
     }
 
     /// The same of some cities, by their numbers.
@@ -986,10 +992,10 @@ impl Instanced {
     }
 
     fn draw_pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>) {
-        self.pass(view_proj, eye, pipeline, solid, of, 0.0);
+        self.pass(view_proj, eye, pipeline, solid, of, (0.0, Default::default()));
     }
 
-    fn pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>, night: f32) {
+    fn pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>, (night, windows): (f32, [[f32; 4]; 2])) {
         let mut seen = self.seen.borrow_mut();
         if of.is_some() || seen.view != Some(view_proj) {
             let frustum = crate::frustum::Frustum::new(view_proj);
@@ -1014,6 +1020,7 @@ impl Instanced {
                     solid,
                     chosen: self.chosen.map_or(-1.0, |c| c as f32),
                     night,
+                    windows,
                 });
                 pen.draw(d.far.as_ref().filter(|_| crate::far::out()).unwrap_or(&d.mesh), seen.counts[d.group]);
             }

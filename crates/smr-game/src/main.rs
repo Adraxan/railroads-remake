@@ -61,6 +61,7 @@ mod monkey;
 mod naming;
 mod nowui;
 mod pace;
+mod period;
 mod paper;
 mod perf;
 mod pointer;
@@ -3810,7 +3811,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             set_camera(&camera);
             if let Some(m) = &models {
                 if let Some((_, Some(city))) = m.buildings.as_ref().filter(|_| !m.bare && !m.faded) {
-                    city.draw_lit(matrix, camera.position, atmosphere.night());
+                    city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(game.calendar.year as i32));
                 }
                 if headlights.is_none() {
                     headlights = Some(headlights::Headlights::new().map_err(|e| eprintln!("headlights: {e:#}")).ok());
@@ -5510,9 +5511,13 @@ impl Models {
                     turn: 0,
                 });
             }
-            let nose = vec3(0.0, em.couplings.front, anim.gpu.max.z * headlights::height(&t.engine.name));
+            let kind = period::lamps(t.engine.year, game.calendar.year as i32, game.world.europe);
+            let (wide, high) = (anim.gpu.max.x, anim.gpu.max.z * headlights::raised(&t.engine.name));
+            let spot = |aside: f32, up: f32| place.transform_point3(vec3(wide * aside, em.couplings.front, high * up));
             self.lamps.push(headlights::Lamp {
-                at: place.transform_point3(nose),
+                at: spot(0.0, 0.4),
+                each: kind.at.iter().map(|&(aside, up, size)| (spot(aside, up), size)).collect(),
+                kind,
                 ahead: place.transform_vector3(Vec3::Y).normalize_or_zero(),
                 long: em.couplings.length() * ENGINE_SCALE,
                 rails: at.z,
