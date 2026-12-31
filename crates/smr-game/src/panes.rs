@@ -7,7 +7,7 @@ use crate::dds::Rgba;
 /// How bright a pane is in the mask at least, how far apart the panes of one window are at most,
 /// how large a window is at most (the rest are gates), and how far around it its number goes.
 const PANE: u8 = 45;
-const BARS: i32 = 2;
+const BARS: i32 = 4;
 const LARGEST: usize = 1100;
 const AROUND: usize = 10;
 
