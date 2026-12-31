@@ -962,7 +962,7 @@ impl Instanced {
                 pen.pictures(&d.pictures, d.pictures.len());
                 pen.numbers(&InstUniforms {
                     mvp: view_proj,
-                    sun: crate::light::SUN,
+                    sun: crate::light::direction(),
                     weights: d.weights,
                     mode: self.mode,
                     cam: cam.to_array(),

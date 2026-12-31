@@ -28,7 +28,7 @@ pub fn documents() -> std::path::PathBuf {
     }
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
-        .map(|h| std::path::PathBuf::from(h).join("Documents").join("railroads-re-experimental"))
+        .map(|h| std::path::PathBuf::from(h).join("Documents").join("railroads-re-ours"))
         .unwrap_or_else(|| "saves".into())
 }
 
