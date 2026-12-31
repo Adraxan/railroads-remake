@@ -1,5 +1,5 @@
 //! Cosmetic time and weather. No simulation RNG, save data or network clock.
-use crate::{Game, options::Options, project};
+use crate::options::Options;
 use macroquad::prelude::*;
 use smr_game::light::SUN;
 use std::f32::consts::TAU;
@@ -42,6 +42,11 @@ impl Sky {
         [r * heading.cos(), r * heading.sin(), z]
     }
 
+    /// 0 by day, 1 at night.
+    pub fn night(&self) -> f32 {
+        self.night
+    }
+
     fn weather(&self, o: &Options) -> (usize, f32) {
         let strength = o.intensity.clamp(0.0, 1.0);
         if o.weather != 4 {
@@ -52,25 +57,11 @@ impl Sky {
         ([0, 1, 2, 1, 0, 3][segment as usize % 6], strength * fade)
     }
 
-    pub fn draw(&self, o: &Options, game: &Game, matrix: &Mat4) {
+    pub fn draw(&self, o: &Options) {
         let (kind, strength) = self.weather(o);
         let (w, h) = (screen_width(), screen_height());
         if self.night > 0.0 {
             gradient(Color::new(0.025, 0.055, 0.19, 0.67 * self.night), Color::new(0.025, 0.07, 0.15, 0.56 * self.night));
-            if o.lamps {
-                let mut lamp = disc(20);
-                for c in &game.world.cities {
-                    let [x, y] = c.pos;
-                    let z = game.world.height_at(c.pos) + 85.0;
-                    for (dx, dy) in [(0., 0.), (110., -75.), (-85., 55.), (155., 60.)] {
-                        if let Some(p) = project(matrix, vec3(x + dx, y + dy, z)) {
-                            for (radius, alpha) in [(11., 0.06), (6., 0.13), (3., 0.38), (1.4, 0.95)] {
-                                stamp(&mut lamp, p, radius, Color::new(1., 0.76, 0.33, alpha * self.night));
-                            }
-                        }
-                    }
-                }
-            }
         }
         if self.gold > 0.0 {
             gradient(Color::new(1., 0.52, 0.21, 0.32 * self.gold), Color::new(0.65, 0.18, 0.15, 0.08 * self.gold));

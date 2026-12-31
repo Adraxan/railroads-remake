@@ -106,7 +106,9 @@ pub struct ModelCache {
     /// Models with their animations, by .kfm: the same ones whatever the look of the train.
     bodies: HashMap<String, Option<Rc<Body>>>,
     /// The instanced shader's pipeline, compiled once.
-    instancing: Option<[Line; 3]>,
+    instancing: Option<[Line; 4]>,
+    /// The masks of buildings with their windows numbered.
+    panes: HashMap<String, Texture2D>,
     room: Option<Room>,
 }
 
@@ -188,6 +190,7 @@ impl ModelCache {
             bodies: HashMap::new(),
             parsed: HashMap::new(),
             instancing: None,
+            panes: HashMap::new(),
             room: None,
         })
     }
@@ -601,6 +604,7 @@ attribute vec4 look;
 // see `Copy`
 attribute vec4 i_at;
 attribute vec4 i_turned;
+flat varying float house;
 uniform mat4 mvp;
 uniform float mode;
 uniform float chosen;
@@ -621,6 +625,7 @@ void main() {
     at = w;
     col = vec4(colour(look.z), look.w);
     hilight = vec3(0.0);
+    house = fract(sin(dot(floor(i_at.xy), vec2(12.9898, 78.233))) * 43758.5453);
     if (mode < 0.5) {
         // clutter COLOR1: vertex colour masks the tint, vc*tint + (1 - vc); its alpha is how it shines
         col.rgb = col.rgb * colour(i_turned.z) + (1.0 - col.rgb);
@@ -645,7 +650,21 @@ uniform vec4 weights;
 uniform vec3 sun;
 uniform float mode;
 uniform float solid;
+uniform float night;
+flat varying float house;
 void main() {
+    if (mode > 1.5) {
+        // the light of its windows alone, see panes.rs
+        vec4 e = texture2D(EnvMask, uv);
+        float own = fract(e.a * 7.31 + house);
+        float lit = step(0.1, e.a) * smoothstep(0.0, 0.06, night * 0.55 - own);
+        float pane = smoothstep(0.08, 0.3, e.r);
+        float wall = textureLod(EnvMask, uv, 3.6).r;
+        float kind = fract(own * 17.0 + house * 3.0);
+        vec3 c = mix(vec3(1.0, 0.55, 0.2), vec3(1.0, 0.8, 0.46), kind) * (0.65 + 0.35 * fract(kind * 9.0));
+        frag = vec4(c * lit * (0.95 * pane + 0.5 * wall), 1.0);
+        return;
+    }
     vec4 t = weights.x * texture2D(tex0, uv);
     if (weights.y != 0.0) t += weights.y * texture2D(tex1, uv);
     if (weights.z != 0.0) t += weights.z * texture2D(tex2, uv);
@@ -704,6 +723,7 @@ struct InstUniforms {
     cam: [f32; 3],
     solid: f32,
     chosen: f32,
+    night: f32,
 }
 
 struct InstDraw {
@@ -787,7 +807,7 @@ pub struct InstGroup {
 /// Static models drawn many times with GPU instancing (trees, rocks, buildings):
 /// geometry lives in immutable GPU buffers, the transforms of those in view in dynamic ones.
 pub struct Instanced {
-    line: [Line; 3],
+    line: [Line; 4],
     /// 0 = clutter tint, 1 = vertex colour modulation.
     mode: f32,
     draws: Vec<InstDraw>,
@@ -808,8 +828,8 @@ struct Visibility {
     scratch: Vec<Copied>,
 }
 
-/// Pipelines of the instanced shader: as it is, depth only, and blended over what is there.
-fn instancing() -> Option<[Line; 3]> {
+/// Pipelines of the instanced shader: as it is, depth only, blended over what is there, and added to it.
+fn instancing() -> Option<[Line; 4]> {
     let fs = [crate::light::FS_HEAD, crate::light::GLSL_LINEAR, crate::light::GLSL_OCTA, crate::light::GLSL_SHADE, INST_FS].concat();
     let numbers = [
         mq::UniformDesc::new("mvp", mq::UniformType::Mat4),
@@ -819,12 +839,14 @@ fn instancing() -> Option<[Line; 3]> {
         mq::UniformDesc::new("cam", mq::UniformType::Float3),
         mq::UniformDesc::new("solid", mq::UniformType::Float1),
         mq::UniformDesc::new("chosen", mq::UniformType::Float1),
+        mq::UniformDesc::new("night", mq::UniformType::Float1),
     ];
     let over = mq::BlendState::new(
         mq::Equation::Add,
         mq::BlendFactor::Value(mq::BlendValue::SourceAlpha),
         mq::BlendFactor::OneMinusValue(mq::BlendValue::SourceAlpha),
     );
+    let adds = mq::BlendState::new(mq::Equation::Add, mq::BlendFactor::One, mq::BlendFactor::One);
     let [place, look] = Packed::INPUTS;
     let takes = Takes {
         pictures: &["tex0", "tex1", "tex2", "tex3", "NormalMap", "SpecMask", "EnvMask", "EnvMap", "Cube"],
@@ -847,6 +869,7 @@ fn instancing() -> Option<[Line; 3]> {
         solid(),
         mq::PipelineParams { color_write: (false, false, false, false), ..solid() },
         mq::PipelineParams { color_blend: Some(over), ..solid() },
+        mq::PipelineParams { color_blend: Some(adds), depth_write: false, ..solid() },
     ];
     let vs = [crate::light::VS_HEAD, GLSL_PACKED, INST_VS].concat();
     Line::all(&vs, &fs, &takes, params).map_err(|e| eprintln!("instanced shader: {e:#}")).ok()
@@ -856,6 +879,16 @@ impl ModelCache {
     /// The vertices of a model as [`Self::instanced`] draws them.
     pub fn points(&mut self, assets: &Assets, nif: &str) -> Option<Vec<Vec3>> {
         Some(self.parsed(assets, nif)?.parts.iter().flat_map(|p| &p.positions).map(|&v| v.into()).collect())
+    }
+
+    /// The mask of a building with its windows numbered.
+    fn panes(&mut self, assets: &Assets, name: &str) -> Option<Texture2D> {
+        if !self.panes.contains_key(name) {
+            let mut levels = decode_texture(assets, name)?;
+            crate::panes::number(&mut levels);
+            self.panes.insert(name.to_string(), crate::scene3d::upload_levels(&levels, true));
+        }
+        self.panes.get(name).cloned()
     }
 
     /// Upload instance groups; models that fail to load are skipped.
@@ -886,7 +919,10 @@ impl ModelCache {
                         (slots, *weights, self.maps(assets, maps, p))
                     }
                     InstShading::City => {
-                        let (own, maps) = self.pictures(assets, p, None);
+                        let (own, mut maps) = self.pictures(assets, p, None);
+                        if let Some(t) = p.env_mask.as_deref().and_then(|name| self.panes(assets, name)) {
+                            maps = Maps::new([maps[0].clone(), maps[1].clone(), t, maps[3].clone()]);
+                        }
                         ([own, white.clone(), white.clone(), white.clone()], [1.0, 0.0, 0.0, 0.0], maps)
                     }
                 };
@@ -933,6 +969,11 @@ impl Instanced {
         self.draw_pass(view_proj, eye.unwrap_or_default(), 0, if eye.is_some() { 1.0 } else { -1.0 }, None);
     }
 
+    /// The light of its windows, added to the picture; `night` of 0 to 1 many are lit.
+    pub fn draw_lit(&self, view_proj: Mat4, eye: Vec3, night: f32) {
+        self.pass(view_proj, eye, 3, 1.0, None, night);
+    }
+
     /// The same of some cities, by their numbers.
     pub fn draw_of(&self, view_proj: Mat4, eye: Vec3, of: &[bool]) {
         self.draw_pass(view_proj, eye, 0, 1.0, Some(of));
@@ -945,6 +986,10 @@ impl Instanced {
     }
 
     fn draw_pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>) {
+        self.pass(view_proj, eye, pipeline, solid, of, 0.0);
+    }
+
+    fn pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>, night: f32) {
         let mut seen = self.seen.borrow_mut();
         if of.is_some() || seen.view != Some(view_proj) {
             let frustum = crate::frustum::Frustum::new(view_proj);
@@ -964,10 +1009,11 @@ impl Instanced {
                     mvp: view_proj,
                     sun: crate::light::direction(),
                     weights: d.weights,
-                    mode: self.mode,
+                    mode: if pipeline == 3 { 2.0 } else { self.mode },
                     cam: cam.to_array(),
                     solid,
                     chosen: self.chosen.map_or(-1.0, |c| c as f32),
+                    night,
                 });
                 pen.draw(d.far.as_ref().filter(|_| crate::far::out()).unwrap_or(&d.mesh), seen.counts[d.group]);
             }

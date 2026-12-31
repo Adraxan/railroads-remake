@@ -4,6 +4,7 @@
 mod atmosphere;
 mod finder;
 mod headless;
+mod headlights;
 mod map_preview;
 mod menu;
 mod optics;
@@ -1209,6 +1210,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // the clouds' own time, and the moment they are shown at
     let mut optics = optics::Lens::default();
     let mut atmosphere = atmosphere::Sky::default();
+    let mut headlights: Option<Option<headlights::Headlights>> = None;
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
     let mut plan_ground: (u64, Option<smr_game::earthworks::Rect>, f64) = (plan_key(&[]), None, 0.0);
@@ -3802,7 +3804,23 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         set_default_camera();
         smr_game::light::set_direction(smr_game::light::SUN);
         optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
-        atmosphere.draw(&opts, &game, &matrix);
+        atmosphere.draw(&opts);
+        // lights go over the dark of the night, behind whatever stands before them
+        if opts.lamps && atmosphere.night() > 0.0 {
+            set_camera(&camera);
+            if let Some(m) = &models {
+                if let Some((_, Some(city))) = m.buildings.as_ref().filter(|_| !m.bare && !m.faded) {
+                    city.draw_lit(matrix, camera.position, atmosphere.night());
+                }
+                if headlights.is_none() {
+                    headlights = Some(headlights::Headlights::new().map_err(|e| eprintln!("headlights: {e:#}")).ok());
+                }
+                if let Some(Some(h)) = &headlights {
+                    h.draw(&m.lamps, &game.world, &camera, atmosphere.night());
+                }
+            }
+            set_default_camera();
+        }
         // what the painting window covers does not see the mouse
         let pointer = mouse;
         let mouse = if on_paint { vec2(-1.0, -1.0) } else { mouse };
@@ -4421,6 +4439,8 @@ struct Models {
     track_key: u64,
     /// The engines, tenders and wagons in view this frame.
     vehicles_now: Vec<Vehicle>,
+    /// The headlights of the trains among them.
+    lamps: Vec<headlights::Lamp>,
     /// Trains whose models are missing.
     plain_trains: Vec<usize>,
     /// Cars of ours that a loaded game wants made, see `read_cars`.
@@ -4541,6 +4561,7 @@ impl Models {
             ghost_key: 0,
             track_key: u64::MAX,
             vehicles_now: Vec::new(),
+            lamps: Vec::new(),
             plain_trains: Vec::new(),
             later: Vec::new(),
             chosen: [None; 3],
@@ -5438,6 +5459,7 @@ impl Models {
     fn place_trains(&mut self, game: &Game, view: Mat4) {
         let near = smr_game::frustum::Frustum::new(view);
         self.vehicles_now.clear();
+        self.lamps.clear();
         self.plain_trains.clear();
         for (i, t) in game.trains.iter().enumerate().filter(|(_, t)| train_near(t, game, &near)) {
             if let Some(towed) = self.whole(t)
@@ -5488,6 +5510,13 @@ impl Models {
                     turn: 0,
                 });
             }
+            let nose = vec3(0.0, em.couplings.front, anim.gpu.max.z * headlights::height(&t.engine.name));
+            self.lamps.push(headlights::Lamp {
+                at: place.transform_point3(nose),
+                ahead: place.transform_vector3(Vec3::Y).normalize_or_zero(),
+                long: em.couplings.length() * ENGINE_SCALE,
+                rails: at.z,
+            });
             self.vehicles_now.push(Vehicle {
                 model: anim.gpu.clone(),
                 pose: anim.pose(playing()),

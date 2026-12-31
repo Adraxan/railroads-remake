@@ -68,6 +68,7 @@ pub mod missing;
 pub mod model;
 pub mod network;
 pub mod now;
+pub mod panes;
 pub mod parallel;
 pub mod passes;
 pub mod people;
