@@ -4,6 +4,21 @@ use macroquad::prelude::*;
 use smr_game::light::SUN;
 use std::f32::consts::TAU;
 
+const DIM_VS: &str = "#version 150
+in vec3 position;
+in vec4 color0;
+out vec4 col;
+uniform mat4 Model;
+uniform mat4 Projection;
+void main() { gl_Position = Projection * Model * vec4(position, 1.0); col = color0 / 255.0; }
+";
+const DIM_FS: &str = "#version 150
+precision highp float;
+in vec4 col;
+out vec4 frag;
+void main() { frag = col; }
+";
+
 #[derive(Default)]
 pub struct Sky {
     seconds: f32,
@@ -47,6 +62,37 @@ impl Sky {
         self.night
     }
 
+    /// The dark of the night: it takes away light and adds a breath of blue.
+    /// Paint laid over the picture made it milky.
+    fn moonlight(&self) {
+        thread_local!(static DIM: Option<smr_game::direct::Paint> = smr_game::direct::Paint::new(
+            DIM_VS,
+            DIM_FS,
+            MaterialParams {
+                pipeline_params: miniquad::PipelineParams {
+                    color_blend: Some(miniquad::BlendState::new(
+                        miniquad::Equation::Add,
+                        miniquad::BlendFactor::One,
+                        miniquad::BlendFactor::Value(miniquad::BlendValue::SourceAlpha),
+                    )),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ).map_err(|e| eprintln!("moonlight: {e:#}")).ok());
+        let n = self.night;
+        DIM.with(|dim| {
+            if let Some(dim) = dim {
+                // what is left of the picture goes into the alpha
+                gl_use_material(dim);
+                gradient(Color::new(0.004 * n, 0.011 * n, 0.04 * n, 1.0 - 0.64 * n), Color::new(0.004 * n, 0.011 * n, 0.032 * n, 1.0 - 0.58 * n));
+                gl_use_default_material();
+            } else {
+                gradient(Color::new(0.025, 0.055, 0.19, 0.67 * n), Color::new(0.025, 0.07, 0.15, 0.56 * n));
+            }
+        });
+    }
+
     fn weather(&self, o: &Options) -> (usize, f32) {
         let strength = o.intensity.clamp(0.0, 1.0);
         if o.weather != 4 {
@@ -61,7 +107,7 @@ impl Sky {
         let (kind, strength) = self.weather(o);
         let (w, h) = (screen_width(), screen_height());
         if self.night > 0.0 {
-            gradient(Color::new(0.025, 0.055, 0.19, 0.67 * self.night), Color::new(0.025, 0.07, 0.15, 0.56 * self.night));
+            self.moonlight();
         }
         if self.gold > 0.0 {
             gradient(Color::new(1., 0.52, 0.21, 0.32 * self.gold), Color::new(0.65, 0.18, 0.15, 0.08 * self.gold));

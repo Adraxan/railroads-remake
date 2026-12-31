@@ -15,6 +15,8 @@ pub struct Lamp {
     pub long: f32,
     /// The height of the rails below it.
     pub rails: f32,
+    /// 0 to 1: it is lit and goes out by and by.
+    pub lit: f32,
 }
 
 /// Engines on which the lamps look too high or too low, by a part of their name, and by how much.
@@ -35,8 +37,6 @@ uniform mat4 Model;
 uniform mat4 Projection;
 void main() {
     gl_Position = Projection * Model * vec4(position, 1.0);
-    // in front of the ground it lies on
-    gl_Position.z -= 0.0004 * gl_Position.w;
     uv = texcoord;
     col = color0 / 255.0;
 }
@@ -96,13 +96,13 @@ impl Headlights {
             return;
         }
         let frustum = smr_game::frustum::Frustum::new(camera.matrix());
-        let light = |l: &Lamp, s: f32| Color::new(l.kind.color[0], l.kind.color[1], l.kind.color[2], s * strength);
+        let light = |l: &Lamp, s: f32| Color::new(l.kind.color[0], l.kind.color[1], l.kind.color[2], s * strength * l.lit);
         let seen: Vec<&Lamp> = lamps.iter().filter(|l| frustum.sees_sphere(l.at + l.ahead * l.long * 2.0, l.long * 3.0)).collect();
         self.ground.set_uniform("ground", 1.0f32);
         gl_use_material(&self.ground);
         for l in &seen {
             // (what is there is at most doubled by one)
-            let pool = pool(l, world, light(l, l.kind.beam));
+            let pool = pool(l, world, camera.position, light(l, l.kind.beam));
             for _ in 0..2 {
                 draw_mesh(&pool);
             }
@@ -128,7 +128,7 @@ impl Headlights {
 }
 
 /// The light on the ground ahead, over hills and embankments.
-fn pool(l: &Lamp, world: &World, color: Color) -> Mesh {
+fn pool(l: &Lamp, world: &World, eye: Vec3, color: Color) -> Mesh {
     const ALONG: usize = 24;
     const ACROSS: usize = 12;
     let flat = l.ahead.truncate().normalize_or_zero();
@@ -145,7 +145,10 @@ fn pool(l: &Lamp, world: &World, color: Color) -> Mesh {
             let z = if (s * wide).abs() < l.long * 0.2 { ground.max(track) } else { ground };
             // the farther below the lamp, the less gets there
             let left = (1.0 - (l.rails - z).max(0.0) / l.long).clamp(0.0, 1.0);
-            vertices.push(Vertex::new2(p.extend(z), vec2(s, t), Color { a: color.a * left, ..color }));
+            // a little towards the eye, so that it lies on the ground, and not in front of what stands there
+            let on = p.extend(z);
+            let on = on + (eye - on).normalize_or_zero() * (2.0 + on.distance(eye) * 0.002);
+            vertices.push(Vertex::new2(on, vec2(s, t), Color { a: color.a * left, ..color }));
         }
     }
     let row = ACROSS as u16 + 1;

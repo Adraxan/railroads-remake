@@ -4442,6 +4442,8 @@ struct Models {
     vehicles_now: Vec<Vehicle>,
     /// The headlights of the trains among them.
     lamps: Vec<headlights::Lamp>,
+    /// By train: which way its lamps shone last, and how bright they were.
+    lamps_were: std::collections::HashMap<usize, (Vec3, f32)>,
     /// Trains whose models are missing.
     plain_trains: Vec<usize>,
     /// Cars of ours that a loaded game wants made, see `read_cars`.
@@ -4563,6 +4565,7 @@ impl Models {
             track_key: u64::MAX,
             vehicles_now: Vec::new(),
             lamps: Vec::new(),
+            lamps_were: std::collections::HashMap::new(),
             plain_trains: Vec::new(),
             later: Vec::new(),
             chosen: [None; 3],
@@ -5514,11 +5517,18 @@ impl Models {
             let kind = period::lamps(t.engine.year, game.calendar.year as i32, game.world.europe);
             let (wide, high) = (anim.gpu.max.x, anim.gpu.max.z * headlights::raised(&t.engine.name));
             let spot = |aside: f32, up: f32| place.transform_point3(vec3(wide * aside, em.couplings.front, high * up));
+            let ahead = place.transform_vector3(Vec3::Y).normalize_or_zero();
+            let was = self.lamps_were.entry(t.id).or_insert((ahead, 0.0));
+            // a train that turned round has its lamps lit at the other end
+            let from = if was.0.dot(ahead) < 0.0 { 0.0 } else { was.1 };
+            *was = (ahead, (from + get_frame_time().min(0.1) / 1.2).min(1.0));
+            let lit = was.1;
             self.lamps.push(headlights::Lamp {
+                lit,
                 at: spot(0.0, 0.4),
                 each: kind.at.iter().map(|&(aside, up, size)| (spot(aside, up), size)).collect(),
                 kind,
-                ahead: place.transform_vector3(Vec3::Y).normalize_or_zero(),
+                ahead,
                 long: em.couplings.length() * ENGINE_SCALE,
                 rails: at.z,
             });

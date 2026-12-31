@@ -658,8 +658,11 @@ void main() {
     if (mode > 1.5) {
         // the light of its windows alone, see panes.rs
         vec4 e = texture2D(EnvMask, uv);
-        float own = fract(e.a * 7.31 + house);
-        float lit = step(0.1, e.a) * smoothstep(0.0, 0.06, night * glim.a - own);
+        // walls that repeat a picture, and the sides of a house, have other windows lit each
+        vec2 again = floor(uv);
+        vec3 faces = floor(normalize(nrm) * 1.5 + 0.5);
+        float own = fract(e.a * 7.31 + house + dot(again, vec2(0.37, 0.61)) + dot(faces, vec3(0.23, 0.41, 0.0)));
+        float lit = step(0.1, e.a) * smoothstep(0.0, 0.02, night * glim.a - own);
         float pane = smoothstep(0.08, 0.3, e.r);
         float wall = textureLod(EnvMask, uv, 3.6).r;
         float kind = fract(own * 17.0 + house * 3.0);
