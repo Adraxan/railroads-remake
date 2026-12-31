@@ -44,6 +44,7 @@ use std::rc::Rc;
 
 /// Distance of the depot building from the station track centre line.
 const DEPOT_OFFSET: f32 = 0.0;
+mod chimneys;
 mod citylist;
 mod debug;
 mod decal;
@@ -1216,6 +1217,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut headlights: Option<Option<headlights::Headlights>> = None;
     let mut streets: Option<Option<streets::Streets>> = None;
     let mut town_plots: (Option<u32>, Vec<Vec<smr_game::paving::Plot>>) = (None, Vec::new());
+    let mut smoke = chimneys::Smoke::default();
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
     let mut plan_ground: (u64, Option<smr_game::earthworks::Rect>, f64) = (plan_key(&[]), None, 0.0);
@@ -3816,6 +3818,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     );
                     s.draw_posts(&camera);
                 }
+            }
+            if let Some((version, _)) = m.buildings.as_ref().filter(|_| opts.grand && !m.bare && !m.faded) {
+                let of = *version as u64 ^ m.town.rotate_left(7);
+                let now = (atmosphere.night(), game.calendar.month, game.calendar.year as i32);
+                smoke.draw(of, &m.houses, &m.monuments, &camera, wind, now);
             }
             // see-through trees and buildings go over the ground and rails behind them
             if std::mem::take(&mut m.faded) && !m.bare {

@@ -62,6 +62,17 @@ pub fn windows(year: i32) -> [[f32; 4]; 2] {
     std::array::from_fn(|i| std::array::from_fn(|j| a.1[i][j] + (b.1[i][j] - a.1[i][j]) * t))
 }
 
+/// How many of the chimneys smoke, as a part of the most there ever were: wood and coal from the
+/// start, most from about 1870 to 1930, then central heating, gas and oil.
+pub fn smoke(year: i32) -> f32 {
+    const YEARS: [(i32, f32); 5] = [(1830, 0.75), (1870, 1.0), (1930, 1.0), (1960, 0.45), (1990, 0.25)];
+    let k = YEARS.iter().position(|y| y.0 > year).unwrap_or(YEARS.len());
+    match (k.checked_sub(1).map(|k| YEARS[k]), YEARS.get(k)) {
+        (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (year - a.0) as f32 / (b.0 - a.0) as f32,
+        _ => YEARS[k.min(YEARS.len() - 1)].1,
+    }
+}
+
 /// The light in the streets of a town: that of its lamps and what falls out of the windows.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Streets {
@@ -196,5 +207,11 @@ mod tests {
         assert_eq!(lamps(1957, 1957, true).at.len(), 3);
         let share: Vec<f32> = [1700, 1830, 1869, 1885, 1950, 2100].map(|y| windows(y)[0][3]).to_vec();
         assert!(share.is_sorted(), "{share:?}");
+    }
+
+    #[test]
+    fn chimneys_smoke_most_in_the_years_of_coal() {
+        assert_eq!((smoke(1900), smoke(1700), smoke(2100)), (1.0, 0.75, 0.25));
+        assert!(smoke(1850) > 0.75 && smoke(1960) < 0.5 && smoke(1945) > smoke(1960));
     }
 }

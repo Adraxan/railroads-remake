@@ -58,6 +58,11 @@ impl Solid {
         Self { points, middle, reach }
     }
 
+    /// The vertices of its model.
+    pub fn points(&self) -> &[Vec3] {
+        &self.points
+    }
+
     /// The corners of the box around it along the map's axes.
     pub fn boxed(&self, root: Mat4) -> (Vec3, Vec3) {
         around(self.points.iter().map(|&p| root.transform_point3(p)))
