@@ -544,8 +544,8 @@ impl ModelCache {
     }
 
     /// The light of the windows of cars at night, see [`Shade::draw_windows`].
-    pub fn draw_windows<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>, light: [f32; 3]) {
-        self.world.draw_windows(all, light);
+    pub fn draw_windows<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>, light: [f32; 3], burns: [f32; 2]) {
+        self.world.draw_windows(all, light, burns);
     }
 
     /// Draw rails in the open.

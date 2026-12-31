@@ -60,8 +60,14 @@ fn key(name: &str) -> Option<KeyCode> {
 }
 
 /// The city or industry `name`, the N-th from the player's first station for `*N`, the middle of train N for `#N`, an
-/// industry of the N-th kind in the country for `&N`.
+/// industry of the N-th kind in the country for `&N`, or a point between two of these.
 pub fn place(game: &smr_game::game::Game, name: &str) -> Option<[f32; 3]> {
+    // on the way from one to another: `A > B > 0.3`
+    if let Some((from, rest)) = name.split_once(" > ") {
+        let (to, share) = rest.split_once(" > ")?;
+        let (a, b, t) = (place(game, from)?, place(game, to)?, share.parse::<f32>().ok()?);
+        return Some(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t));
+    }
     if let Some(t) = name.strip_prefix('#') {
         let t = game.trains.get(t.parse::<usize>().ok()?)?;
         let [x, y, z] = if t.cars.is_empty() { t.pose(&game.net, t.dist).0 } else { t.car_xyz(&game.net, t.cars.len() / 2) };

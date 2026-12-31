@@ -64,11 +64,20 @@ impl Clouds {
             Vertex::new(x, y, HIGH, uv.x, uv.y, Color::new(1.0, 1.0, 1.0, k * self.left))
         };
         let far = self.reach;
+        // (the lights of the night come later, and are seen through them)
+        unsafe {
+            get_internal_gl().flush();
+            macroquad::miniquad::gl::glDepthMask(0);
+        }
         draw_mesh(&Mesh {
             vertices: vec![corner(-far, -far), corner(far, -far), corner(far, far), corner(-far, far)],
             indices: vec![0, 1, 2, 0, 2, 3],
             texture: Some(self.picture.clone()),
         });
+        unsafe {
+            get_internal_gl().flush();
+            macroquad::miniquad::gl::glDepthMask(1);
+        }
     }
 }
 

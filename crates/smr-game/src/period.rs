@@ -140,16 +140,23 @@ pub fn signals(year: i32) -> f32 {
     0.6 + 0.4 * ((year - 1890) as f32 / 30.0).clamp(0.0, 1.0)
 }
 
+/// How uneven the lamps in the cars burn, from window to window, and how much each flickers: oil and
+/// gas a little, electric light not at all.
+pub fn burns(year: i32) -> [f32; 2] {
+    let electric = ((year - 1895) as f32 / 30.0).clamp(0.0, 1.0);
+    [0.16 - 0.1 * electric, 0.05 * (1.0 - electric)]
+}
+
 /// The lamps in the cars, by which one sees the people in them: oil at first, gas from the seventies
 /// on, electric after 1900.
 pub fn cars(year: i32) -> [f32; 3] {
     const YEARS: [(i32, [f32; 3]); 6] = [
-        (1830, [0.34, 0.2, 0.07]),
-        (1870, [0.5, 0.3, 0.12]),
-        (1890, [0.6, 0.44, 0.24]),
-        (1910, [0.72, 0.58, 0.38]),
-        (1935, [0.85, 0.74, 0.56]),
-        (1960, [0.9, 0.86, 0.76]),
+        (1830, [0.72, 0.43, 0.16]),
+        (1870, [0.82, 0.52, 0.22]),
+        (1890, [0.95, 0.66, 0.33]),
+        (1910, [1.05, 0.8, 0.5]),
+        (1935, [1.1, 0.9, 0.64]),
+        (1960, [1.1, 1.0, 0.84]),
     ];
     let k = YEARS.iter().position(|y| y.0 > year).unwrap_or(YEARS.len());
     let (Some(a), Some(b)) = (k.checked_sub(1).map(|k| YEARS[k]), YEARS.get(k)) else {

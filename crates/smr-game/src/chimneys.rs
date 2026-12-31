@@ -53,11 +53,12 @@ void main() {
 "#;
 
 /// The part of the houses that smoke at most, on a winter evening in the years of coal.
-const MOST: f32 = 0.34;
-/// How high a plume gets, how far the wind takes its end, and which way that blows.
-const HIGH: f32 = 135.0;
-const LEAN: f32 = 75.0;
-const WIND: Vec2 = vec2(0.82, 0.57);
+const MOST: f32 = 0.5;
+/// How high a plume gets in the wind of noon and how far that takes its end. In calm air it stands higher.
+const HIGH: f32 = 210.0;
+const LEAN: f32 = 115.0;
+/// How much higher and further than that a plume gets at most.
+const ROOM: f32 = 1.35;
 /// How thick it is near the chimney.
 const THICK: f32 = 0.95;
 /// From how far plumes begin to fade, and how far they are gone.
@@ -88,14 +89,15 @@ pub struct Smoke {
     towns: Vec<Town>,
     /// The part of the houses that smoke, which follows the calendar and the sun by and by.
     share: Option<f32>,
+    /// How far the smoke has risen, which goes faster in more wind, and the time that was at.
+    risen: (f32, f32),
 }
 
-/// The part of the houses that smoke: more towards the evening (`night`: 0 at noon, 1 at night) and
-/// in winter, less by the years of central heating.
-fn share(night: f32, month: u32, year: i32) -> f32 {
-    let evening = (night / 0.3).min(1.0);
+/// The part of the houses that smoke: as many as have their `stoves` lit at that hour, more in
+/// winter, less by the years of central heating.
+fn share(stoves: f32, month: u32, year: i32) -> f32 {
     let winter = 0.5 + 0.5 * (month.saturating_sub(1) as f32 * std::f32::consts::TAU / 12.0).cos();
-    MOST * crate::period::smoke(year) * (0.7 + 0.3 * evening) * (0.7 + 0.3 * winter)
+    MOST * crate::period::smoke(year) * stoves * (0.75 + 0.25 * winter)
 }
 
 /// A number from 0 to 1 that stays with a place.
@@ -170,12 +172,12 @@ impl Smoke {
             }
             let (low, high) = mouths.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), m| (l.min(m.at), h.max(m.at)));
             let middle = (low + high) * 0.5;
-            self.towns.push(Town { middle, reach: high.distance(middle) + HIGH + LEAN, mouths });
+            self.towns.push(Town { middle, reach: high.distance(middle) + (HIGH + LEAN) * ROOM, mouths });
         }
     }
 
     /// Draw the plumes, behind whatever stands before them. `of` stands for the buildings, `time`: how long the wind has blown.
-    /// `now`: how much of the night it is, the month and the year.
+    /// `air`: how strong that is and how many stoves burn. `now`: how much of the night it is, the month and the year.
     pub fn draw(
         &mut self,
         of: u64,
@@ -183,14 +185,18 @@ impl Smoke {
         monuments: &[Vec<usize>],
         camera: &Camera3D,
         time: f32,
+        air: [f32; 2],
         now: (f32, u32, i32),
     ) {
         if self.of.replace(of) != Some(of) {
             self.find(houses, monuments);
         }
-        let wanted = share(now.0, now.1, now.2);
+        let wanted = share(air[1], now.1, now.2);
         let share = self.share.map_or(wanted, |s| s + (wanted - s) * (get_frame_time() * 0.2).min(1.0));
         self.share = Some(share);
+        let went = (time - self.risen.1).clamp(0.0, 1.0);
+        self.risen = (self.risen.0 + went * (0.28 + 0.2 * air[0]), time);
+        let wind = Wind { way: way(time), strong: air[0], time, risen: self.risen.0 };
         let paint = self.paint.get_or_insert_with(|| paint().map_err(|e| eprintln!("smoke: {e:#}")).ok());
         let Some(paint) = paint else { return };
         let frustum = Frustum::new(camera.matrix());
@@ -200,7 +206,7 @@ impl Smoke {
             .iter()
             .filter(|t| eye.distance(t.middle) < FAR[1] + t.reach && frustum.sees_sphere(t.middle, t.reach))
             .flat_map(|t| &t.mouths)
-            .filter(|m| m.rank < share && eye.distance(m.at) < FAR[1] && frustum.sees_sphere(m.at, HIGH + LEAN))
+            .filter(|m| m.rank < share && eye.distance(m.at) < FAR[1] && frustum.sees_sphere(m.at, (HIGH + LEAN) * ROOM))
             .peekable();
         if seen.peek().is_none() {
             return;
@@ -216,7 +222,7 @@ impl Smoke {
             mesh.vertices.clear();
             mesh.indices.clear();
             for m in seen.by_ref().take(AT_ONCE) {
-                plume(&mut mesh, m, eye, time, ((share - m.rank) / 0.02).min(1.0));
+                plume(&mut mesh, m, eye, &wind, ((share - m.rank) / 0.02).min(1.0) * (1.0 - 0.4 * now.0));
             }
             draw_mesh(&mesh);
         }
@@ -248,19 +254,40 @@ fn paint() -> anyhow::Result<Paint> {
     )?)
 }
 
+/// The wind over the towns.
+struct Wind {
+    way: Vec2,
+    /// 0 to 1.
+    strong: f32,
+    time: f32,
+    risen: f32,
+}
+
+/// Which way the wind blows: as the clouds drift, a little to one side or the other for some minutes.
+fn way(time: f32) -> Vec2 {
+    // (their picture has south below)
+    let clouds = (smr_game::clouds::Clouds::drift(0.0) - smr_game::clouds::Clouds::drift(1.0)) * vec2(1.0, -1.0);
+    let turned = 0.55 * (time * 0.013).sin() + 0.3 * (time * 0.031 + 1.0).sin();
+    Vec2::from_angle(clouds.to_angle() + turned)
+}
+
 /// One plume: a band that rises from the mouth, turned to the eye. It sways slowly, leans with the
 /// wind and widens.
-fn plume(mesh: &mut Mesh, m: &Mouth, eye: Vec3, time: f32, strength: f32) {
+fn plume(mesh: &mut Mesh, m: &Mouth, eye: Vec3, wind: &Wind, strength: f32) {
+    let time = wind.time;
     let far = eye.distance(m.at);
     let near = 1.0 - ((far - FAR[0]) / (FAR[1] - FAR[0])).clamp(0.0, 1.0);
     // some are higher and fuller than others
     let size = 0.75 + 0.5 * m.seed;
     let turn = m.seed * std::f32::consts::TAU;
-    let across = vec2(-WIND.y, WIND.x);
+    let across = wind.way.perp();
+    // calm air lets it stand, wind bends it over in slow gusts
+    let gust = wind.strong * (1.0 + 0.12 * (time * 0.4 + m.at.x * 0.002).sin());
+    let (high, far_out) = (HIGH * (1.25 - 0.3 * gust), LEAN * (0.12 + 1.0 * gust));
     let path = |s: f32| {
         let sway = (s * 5.0 - time * 0.55 + turn).sin() * 9.0 * s + (s * 11.0 - time * 0.9 + turn * 2.0).sin() * 3.0 * s;
-        let lean = WIND * (LEAN * size * s.powf(1.6)) + across * sway;
-        m.at + vec3(lean.x, lean.y, HIGH * size * (s - 0.18 * s * s))
+        let lean = wind.way * (far_out * size * s.powf(1.6)) + across * sway;
+        m.at + vec3(lean.x, lean.y, high * size * (s - 0.18 * s * s))
     };
     let first = mesh.vertices.len() as u16;
     for i in 0..=PIECES {
@@ -269,14 +296,14 @@ fn plume(mesh: &mut Mesh, m: &Mouth, eye: Vec3, time: f32, strength: f32) {
         let along = path(s + 0.05) - path((s - 0.05).max(0.0));
         let side = along.cross(eye - at).normalize_or_zero();
         // from far away it does not get thinner than the screen can show
-        let wide = (2.6 + 17.0 * s * size).max(far * 0.0021);
+        let wide = (3.4 + 30.0 * s * size).max(far * 0.0021);
         let color = Color::new(0.76, 0.76, 0.78, THICK * strength * near);
         for x in [-1.0f32, 1.0] {
             mesh.vertices.push(Vertex {
                 position: at + side * (wide * x),
                 uv: vec2(x, s),
                 color: color.into(),
-                normal: vec4(x * 0.9 + m.seed * 57.0, s * 5.0 - time * 0.45 + turn, 0.0, 0.0),
+                normal: vec4(x * 0.9 + m.seed * 57.0, s * 5.0 - wind.risen + turn, 0.0, 0.0),
             });
         }
     }
@@ -309,7 +336,7 @@ mod tests {
 
     #[test]
     fn houses_smoke_most_on_winter_evenings() {
-        assert!(share(1.0, 1, 1900) < MOST + 0.001 && share(0.33, 1, 1900) > share(0.0, 1, 1900));
-        assert!(share(0.0, 7, 1900) < 0.6 * share(0.33, 1, 1900));
+        assert!(share(1.0, 1, 1900) < MOST + 0.001 && share(1.0, 1, 1900) > share(0.5, 1, 1900));
+        assert!(share(0.5, 7, 1900) < 0.6 * share(1.0, 1, 1900));
     }
 }

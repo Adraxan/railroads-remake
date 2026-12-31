@@ -3,6 +3,7 @@
 
 use macroquad::prelude::*;
 use smr_game::direct::Paint;
+use smr_game::meshes::Pane;
 use smr_game::world::World;
 
 /// The lamps of an engine: the middle of its front, which way they shine, and how long the engine is.
@@ -51,7 +52,10 @@ out vec4 frag;
 uniform float ground;
 void main() {
     float k;
-    if (ground > 0.5) {
+    if (ground > 1.5) {
+        // what falls out of a window: it spreads and fades, and its edges get softer
+        k = (1.0 - smoothstep(0.7 - 0.6 * uv.y, 1.0, abs(uv.x))) * smoothstep(0.0, 0.12, uv.y) * pow(1.0 - uv.y, 1.2);
+    } else if (ground > 0.5) {
         float side = 1.0 - smoothstep(0.1, 1.0, abs(uv.x));
         k = side * smoothstep(0.0, 0.14, uv.y) * pow(1.0 - uv.y, 1.4);
     } else {
@@ -140,6 +144,32 @@ impl Headlights {
         gl_use_default_material();
     }
 
+    /// What falls out of the windows of cars onto the ground beside them. `cars`: where each stands, its
+    /// windows, how much light is in it and how low its model goes. `burns`: see `meshes::burn`.
+    pub fn draw_cars<'a>(
+        &self,
+        cars: impl Iterator<Item = (Mat4, &'a [Pane], f32, f32)>,
+        world: &World,
+        camera: &Camera3D,
+        light: [f32; 3],
+        burns: [f32; 2],
+    ) {
+        self.ground.set_uniform("ground", 2.0f32);
+        gl_use_material(&self.ground);
+        let ([r, g, b], time) = (light, get_time() as f32);
+        for (at, panes, lit, low) in cars.filter(|c| camera.position.distance(c.0.w_axis.truncate()) < BESIDE) {
+            let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
+            for p in panes {
+                let burn = smr_game::meshes::burn(p.at.y, burns, time);
+                beside(&mut mesh, at, p, low, world, camera.position, Color::new(r, g, b, 0.8 * lit * burn));
+            }
+            for _ in 0..2 {
+                draw_mesh(&mesh);
+            }
+        }
+        gl_use_default_material();
+    }
+
     /// `strength`: 0 by day, 1 at night.
     pub fn draw(&self, lamps: &[Lamp], world: &World, camera: &Camera3D, strength: f32) {
         if lamps.is_empty() || strength <= 0.0 {
@@ -188,6 +218,44 @@ pub fn behind(camera: &Camera3D, draw: impl FnOnce()) {
     // (this draws what is waiting)
     set_default_camera();
     unsafe { miniquad::gl::glDepthMask(1) };
+}
+
+/// From farther away the light beside a car is not seen.
+const BESIDE: f32 = 9000.0;
+
+/// The bed of track is flat so far from its middle, and ends so far from it.
+const BED: [f32; 2] = [38.0, 55.0];
+
+/// The light of one window on the ground beside its car: as wide as the window at first, then wider.
+fn beside(mesh: &mut Mesh, at: Mat4, pane: &Pane, low: f32, world: &World, eye: Vec3, color: Color) {
+    const ALONG: u16 = 2;
+    const AWAY: u16 = 7;
+    let (middle, out) = (at.transform_point3(pane.at), at.transform_vector3(pane.out).normalize_or_zero());
+    let half = pane.half * at.transform_vector3(Vec3::Z.cross(pane.out)).length();
+    let along = Vec3::Z.cross(out).normalize_or_zero();
+    let ground_at = |p: Vec3| world.height_at(p.truncate().to_array()) + 3.0;
+    let (rails, from) = (at.transform_point3(vec3(0.0, 0.0, low)).z, (middle - at.w_axis.truncate()).dot(out));
+    // the lower the ground lies, the farther it goes, and the less is left of it
+    let high = middle.z - ground_at(middle + out * 40.0);
+    let left = (1.0 - (high - 80.0).max(0.0) / 70.0).clamp(0.0, 1.0);
+    if left == 0.0 {
+        return;
+    }
+    let reach = high.clamp(40.0, 100.0) * 1.15;
+    let first = mesh.vertices.len() as u16;
+    for (j, i) in (0..=AWAY).flat_map(|j| (0..=ALONG).map(move |i| (j, i))) {
+        let (t, s) = (j as f32 / AWAY as f32, i as f32 / ALONG as f32 * 2.0 - 1.0);
+        let away = 2.0 + t * reach;
+        let p = middle + out * away + along * (s * (half * 1.25 + 20.0 * t));
+        let ground = ground_at(p);
+        let slope = ((from + away - BED[0]) / (BED[1] - BED[0])).clamp(0.0, 1.0);
+        let on = p.truncate().extend(ground.max(rails + (ground - rails) * slope));
+        let on = on + (eye - on).normalize_or_zero() * (2.0 + on.distance(eye) * 0.002);
+        mesh.vertices.push(Vertex::new2(on, vec2(s, t), Color { a: color.a * left, ..color }));
+    }
+    let row = ALONG + 1;
+    let quads = (0..AWAY).flat_map(|j| (0..ALONG).map(move |i| first + j * row + i));
+    mesh.indices.extend(quads.flat_map(|a| [a, a + 1, a + row + 1, a, a + row + 1, a + row]));
 }
 
 /// The light on the ground ahead, over hills and embankments.

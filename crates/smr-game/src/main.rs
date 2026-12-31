@@ -1218,6 +1218,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut streets: Option<Option<streets::Streets>> = None;
     let mut town_plots: (Option<u32>, Vec<Vec<smr_game::paving::Plot>>) = (None, Vec::new());
     let mut smoke = chimneys::Smoke::default();
+    let mut avenues_built = 0.0;
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
     let mut plan_ground: (u64, Option<smr_game::earthworks::Rect>, f64) = (plan_key(&[]), None, 0.0);
@@ -1434,6 +1435,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     if let Some(n) = args.iter().position(|a| a == "--run").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<u64>().ok()) {
         for _ in 0..n {
             game.step();
+            // the houses make way for the new track, as they do in every frame
+            game.tend_towns();
         }
         for (p, pl) in game.players.iter().enumerate() {
             let count = |it: &mut dyn Iterator<Item = usize>| it.filter(|&o| o == p).count();
@@ -3537,15 +3540,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             eprintln!("clutter rebuild: {:?}", t0.elapsed());
         }
         if let Some(m) = models.as_mut() {
-            m.sync_buildings(&mut game, &plan, ghost_station);
-            m.yards.update(&mut m.cache, &m.assets, &game, &mut m.fx, matrix, lived);
-            m.works.update(&mut m.cache, &m.assets, &game, &mut m.fx, matrix, lived);
-            m.scenery.update(&mut m.cache, &m.assets, &game.world, &mut m.fx, matrix, lived);
             if std::mem::replace(&mut m.grand, opts.grand) != opts.grand {
                 m.buildings = None;
                 town_plots.0 = None;
                 shadows.forget();
             }
+            m.sync_buildings(&mut game, &plan, ghost_station);
+            m.yards.update(&mut m.cache, &m.assets, &game, &mut m.fx, matrix, lived);
+            m.works.update(&mut m.cache, &m.assets, &game, &mut m.fx, matrix, lived);
+            m.scenery.update(&mut m.cache, &m.assets, &game.world, &mut m.fx, matrix, lived);
             m.sync_track(&game);
             if opts.grand {
                 // (those the houses were put there for last)
@@ -3556,9 +3559,28 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
                 let laid = period::paving(game.calendar.year as i32, game.world.europe);
                 let squares = game.towns.as_ref().map_or(Vec::new(), |t| t.landmarks(&game.world));
-                terrain.pave(&game.world, Some((&town_plots.1, &squares, laid)));
+                terrain.pave(&game.world, m.track_key, Some((&town_plots.1, &squares, laid)));
             } else {
-                terrain.pave(&game.world, None);
+                terrain.pave(&game.world, 0, None);
+            }
+            let year = game.calendar.year as i32;
+            let of = m.buildings.as_ref().filter(|_| opts.grand && trees > 0).map(|b| {
+                b.0 as u64
+                    ^ m.town.rotate_left(7)
+                    ^ m.track_key.rotate_left(29)
+                    ^ (m.stands.version as u64) << 17
+                    ^ (m.works.version as u64) << 23
+                    ^ ((year / 5) as u64) << 40
+            });
+            // (rivals lay track all the time, so not at every change)
+            if m.avenues.0 != of && (of.is_none() || m.avenues.0.is_none() || get_time() - avenues_built > 4.0) {
+                avenues_built = get_time();
+                m.avenues = (of, None);
+                if of.is_some() {
+                    let t0 = std::time::Instant::now();
+                    m.avenues.1 = build_avenues(m, install, &game.world, year);
+                    eprintln!("avenues: {} trees, {:?}", m.avenues.1.as_ref().map_or(0, |a| a.instance_count()), t0.elapsed());
+                }
             }
             // Space held: no trees, buildings or other clutter in the way
             let bare = free_keys && is_key_down(KeyCode::Space);
@@ -3655,7 +3677,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if get_time() - shade_of_plan.0 > 0.5 {
                 shade_of_plan = (get_time(), m.buildings.as_ref().map_or(0, |b| b.0), m.works.version + m.yards.version);
             }
-            (clutter_built, m.town, shade_of_plan.1, shade_of_plan.2, m.stands.version, m.track_key, m.bare).hash(&mut state);
+            (clutter_built, m.avenues.0, m.town, shade_of_plan.1, shade_of_plan.2, m.stands.version, m.track_key, m.bare).hash(&mut state);
             // the lights of signals change without changing the shadows
             small.iter().for_each(|s| s.0.split('#').next().hash(&mut state));
             m.place_trains(&game, matrix);
@@ -3735,6 +3757,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         clear_background(smr_game::scene3d::HAZE);
         set_camera(&camera);
         perf::mark("maps");
+        // buildings are see-through while track is laid, and have no light then
+        let mut faded = false;
         if let Some(m) = models.as_mut() {
             m.cache.set_eye(Some(camera.position));
             m.faded = ghost_mode;
@@ -3810,7 +3834,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     let year = game.calendar.year as i32;
                     // (the ground changes with the track, and lamps by and by)
                     s.light(
-                        *version as u64 ^ m.town.rotate_left(7) ^ ((year / 5) as u64) << 40,
+                        *version as u64 ^ m.town.rotate_left(7) ^ ((year / 5) as u64) << 40 ^ u64::from(m.grand) << 60,
                         &m.houses,
                         &m.monuments,
                         &game.world,
@@ -3822,10 +3846,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if let Some((version, _)) = m.buildings.as_ref().filter(|_| opts.grand && !m.bare && !m.faded) {
                 let of = *version as u64 ^ m.town.rotate_left(7);
                 let now = (atmosphere.night(), game.calendar.month, game.calendar.year as i32);
-                smoke.draw(of, &m.houses, &m.monuments, &camera, wind, now);
+                smoke.draw(of, &m.houses, &m.monuments, &camera, wind, atmosphere.air(), now);
             }
             // see-through trees and buildings go over the ground and rails behind them
-            if std::mem::take(&mut m.faded) && !m.bare {
+            faded = std::mem::take(&mut m.faded);
+            if faded && !m.bare {
                 m.draw_faded(matrix, camera.position, clutter.as_ref());
             }
             m.fx.stand(&mut m.cache, &m.assets, &smr_game::frustum::Frustum::new(matrix));
@@ -3854,10 +3879,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if opts.lamps && atmosphere.night() > 0.0 {
             headlights::behind(&camera, || {
                 if let Some(m) = &models {
-                    if let Some((_, Some(city))) = m.buildings.as_ref().filter(|_| !m.bare && !m.faded) {
+                    if let Some((_, Some(city))) = m.buildings.as_ref().filter(|_| !m.bare && !faded) {
                         let year = game.calendar.year as i32;
                         let light = period::streets(year, usize::MAX);
-                        let [r, g, b] = light.color.map(|c| streets::WALLS * c * atmosphere.night());
+                        let afar = streets::from_afar(camera.position.distance(camera.target));
+                        let [r, g, b] = light.color.map(|c| streets::WALLS * c * atmosphere.night() * afar);
                         city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(year), [r, g, b, light.aura]);
                         if let Some(Some(s)) = &streets {
                             s.draw(&camera, &light, atmosphere.night());
@@ -3865,12 +3891,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     }
                     let signals = period::signals(game.calendar.year as i32) * atmosphere.night();
                     m.draw_signals(matrix, &small, signals);
-                    m.draw_car_windows(matrix, period::cars(game.calendar.year as i32).map(|c| c * atmosphere.night()));
+                    let cars = period::cars(game.calendar.year as i32).map(|c| c * atmosphere.night());
+                    let burns = period::burns(game.calendar.year as i32);
+                    m.draw_car_windows(matrix, cars, burns);
                     if headlights.is_none() {
                         headlights = Some(headlights::Headlights::new().map_err(|e| eprintln!("headlights: {e:#}")).ok());
                     }
                     if let Some(Some(h)) = &headlights {
                         h.draw(&m.lamps, &game.world, &camera, atmosphere.night());
+                        h.draw_cars(m.lit_cars(matrix), &game.world, &camera, cars, burns);
                         let lenses: Vec<_> = m.signals(&small).flat_map(|(_, at, lights)| headlights::Lens::of(at, lights)).collect();
                         h.draw_signals(&lenses, &camera, signals);
                     }
@@ -4452,6 +4481,20 @@ struct Vehicle {
     turn: u8,
 }
 
+impl Vehicle {
+    fn drawn(&self) -> Drawn<'_> {
+        Drawn {
+            model: &self.model,
+            pose: Some(&self.pose),
+            at: self.at,
+            hilight: self.hilight,
+            paint: self.paint,
+            solid: self.solid,
+            turn: self.turn,
+        }
+    }
+}
+
 struct Models {
     /// Smoke, steam and dust, and what each train is seen doing.
     fx: Effects,
@@ -4495,6 +4538,8 @@ struct Models {
     track: Vec<(u64, PieceModels)>,
     /// What the track was when they were last looked through.
     track_key: u64,
+    /// The trees in the towns, and the houses, track and years they are for.
+    avenues: (Option<u64>, Option<smr_game::render_model::Instanced>),
     /// The engines, tenders and wagons in view this frame.
     vehicles_now: Vec<Vehicle>,
     /// The headlights of the trains among them.
@@ -4628,6 +4673,7 @@ impl Models {
             ghost: Default::default(),
             ghost_key: 0,
             track_key: u64::MAX,
+            avenues: (None, None),
             vehicles_now: Vec::new(),
             lamps: Vec::new(),
             lamps_were: std::collections::HashMap::new(),
@@ -5400,7 +5446,7 @@ impl Models {
         }
         let moving = self.vehicles().chain(self.stands.mirrored()).filter(|d| near_water(game, d) && d.model.seen_at(&f, d.at));
         self.cache.draw(self.by_water(&f, game).chain(moving));
-        if let Some(c) = clutter.filter(|_| terrain.quality() > 1 && !self.bare) {
+        for c in clutter.iter().chain(&self.avenues.1.as_ref()).filter(|_| terrain.quality() > 1 && !self.bare) {
             c.draw(view_proj, Some(eye));
         }
     }
@@ -5411,7 +5457,7 @@ impl Models {
         if let Some((_, Some(city))) = &self.buildings {
             city.draw_faded(view_proj, eye, 144.0 / 255.0);
         }
-        if let Some(c) = clutter {
+        for c in clutter.iter().chain(&self.avenues.1.as_ref()) {
             c.draw_faded(view_proj, eye, 176.0 / 255.0);
         }
     }
@@ -5460,15 +5506,7 @@ impl Models {
     }
 
     fn vehicles(&self) -> impl Iterator<Item = Drawn<'_>> {
-        self.vehicles_now.iter().map(|v| Drawn {
-            model: &v.model,
-            pose: Some(&v.pose),
-            at: v.at,
-            hilight: v.hilight,
-            paint: v.paint,
-            solid: v.solid,
-            turn: v.turn,
-        })
+        self.vehicles_now.iter().map(Vehicle::drawn)
     }
 
     /// Draw the vehicles of the trains that this view sees, one after another. A
@@ -5488,9 +5526,17 @@ impl Models {
     }
 
     /// The lamps of the cars at night, seen through their windows.
-    fn draw_car_windows(&self, view_proj: Mat4, light: [f32; 3]) {
+    fn draw_car_windows(&self, view_proj: Mat4, light: [f32; 3], burns: [f32; 2]) {
         let f = smr_game::frustum::Frustum::new(view_proj);
-        self.cache.draw_windows(self.vehicles().filter(|d| d.model.seen_at(&f, d.at)), light);
+        self.cache.draw_windows(self.vehicles().filter(|d| d.model.seen_at(&f, d.at)), light, burns);
+    }
+
+    /// The cars with light in them that this view sees: where they stand, their windows, how much light and
+    /// how low the model goes.
+    fn lit_cars(&self, view_proj: Mat4) -> impl Iterator<Item = (Mat4, &[smr_game::meshes::Pane], f32, f32)> {
+        let f = smr_game::frustum::Frustum::new(view_proj);
+        let seen = self.vehicles_now.iter().filter(move |v| !v.model.panes.is_empty() && f.sees_sphere(v.at.w_axis.truncate(), 500.0));
+        seen.map(|v| (v.at, &v.model.panes[..], v.drawn().lit(), v.model.min.z)).filter(|c| c.2 > 0.0)
     }
 
     /// The signals among what stands at the track, and their lenses.
@@ -5507,7 +5553,11 @@ impl Models {
         let f = smr_game::frustum::Frustum::new(view_proj);
         let seen = self.signals(small).filter(|s| f.sees_sphere(s.1.w_axis.truncate(), 900.0));
         let models: Vec<_> = seen.filter_map(|(nif, at, _)| Some((self.cache.loaded(nif)?, at))).collect();
-        self.cache.draw_windows(models.iter().map(|(m, at)| Drawn { at: *at, ..(&**m).into() }), [light, 0.93 * light, 0.66 * light]);
+        self.cache.draw_windows(
+            models.iter().map(|(m, at)| Drawn { at: *at, ..(&**m).into() }),
+            [light, 0.93 * light, 0.66 * light],
+            [0.0; 2],
+        );
     }
 
     /// What throws shadows of trains: all that is solid.
@@ -5532,7 +5582,7 @@ impl Models {
         if self.bare || self.faded {
             return;
         }
-        if let Some(c) = clutter {
+        for c in clutter.iter().chain(&self.avenues.1.as_ref()) {
             c.draw(view_proj, eye);
         }
         self.draw_cities(view_proj, eye);
@@ -5820,7 +5870,44 @@ fn build_clutter(
     // none beside an industry in the country
     let keep_out: Vec<([f32; 2], f32)> =
         world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
-    let groups: Vec<InstGroup> = place_visible(world, &sets, density.into(), &keep_out)
+    let inst = instance_clutter(m, &sets, place_visible(world, &sets, density.into(), &keep_out))?;
+    eprintln!("clutter: {} instances", inst.instance_count());
+    Some(inst)
+}
+
+/// The trees in the towns, see [`smr_game::avenues`].
+fn build_avenues(
+    m: &mut Models,
+    install: &std::path::Path,
+    world: &smr_game::world::World,
+    year: i32,
+) -> Option<smr_game::render_model::Instanced> {
+    use smr_game::avenues::{ground_of, grows, places, planted, woods};
+    let sets = smr_game::clutter::ClutterSets::load(install).map_err(|e| eprintln!("avenues: {e:#}")).ok()?;
+    // the works and stations are not among the houses
+    let works = world.industries.iter().map(|i| ground_of(i.at(), world.industry_types[i.ty].half_diag));
+    let others: Vec<_> = works.chain(m.stands.plots()).collect();
+    let towns: Vec<_> = m
+        .houses
+        .iter()
+        .zip(&m.monuments)
+        .map(|(all, monuments)| {
+            let plots: Vec<smr_game::paving::Plot> = all.iter().map(|(s, at)| s.plot(*at)).collect();
+            let lanterns = smr_game::lanterns::places(&plots, monuments, period::streets(year, plots.len()).share, world);
+            places(&plots, monuments, &others, &lanterns, |p| grows(world, p), |p| woods(world, p))
+        })
+        .collect();
+    let placed = planted(world, &sets, &towns, |nif| m.cache.points(&m.assets, nif));
+    instance_clutter(m, &sets, placed)
+}
+
+/// Placed trees, rocks and shrubs, instanced on the GPU.
+fn instance_clutter(
+    m: &mut Models,
+    sets: &smr_game::clutter::ClutterSets,
+    placed: smr_game::clutter::Placement,
+) -> Option<smr_game::render_model::Instanced> {
+    let groups: Vec<InstGroup> = placed
         .into_iter()
         .map(|((kind, k), instances)| {
             let list = match kind {
@@ -5835,9 +5922,7 @@ fn build_clutter(
             }
         })
         .collect();
-    let inst = m.cache.instanced(&m.assets, &groups)?;
-    eprintln!("clutter: {} instances", inst.instance_count());
-    Some(inst)
+    m.cache.instanced(&m.assets, &groups)
 }
 
 /// Top of the rails at arc length `s` of a piece.

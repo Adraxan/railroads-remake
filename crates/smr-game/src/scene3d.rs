@@ -1163,13 +1163,18 @@ impl Terrain3d {
     }
 
     /// Streets in the towns, by their houses: the parts of cobbles, pavements and asphalt; or none.
-    pub fn pave(&mut self, world: &World, towns: Option<(&[Vec<crate::paving::Plot>], &[Option<[f32; 2]>], crate::paving::Laid)>) {
+    pub fn pave(
+        &mut self,
+        world: &World,
+        track: u64,
+        towns: Option<(&[Vec<crate::paving::Plot>], &[Option<[f32; 2]>], crate::paving::Laid)>,
+    ) {
         let Some((towns, squares, laid)) = towns.filter(|_| self.quality > 0) else {
             self.ground.uniforms.paved = [0.0; 4];
             return;
         };
         let paving = self.paving.get_or_insert_with(|| crate::paving::Paving::new(world));
-        paving.lay(world, towns, squares);
+        paving.lay(world, towns, squares, track);
         self.ground.uniforms.paved = [paving.scale(), laid.stones, laid.walks, laid.asphalt];
         self.ground.uniforms.setts = laid.color;
     }

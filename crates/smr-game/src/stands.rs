@@ -427,6 +427,11 @@ impl Stands {
         hits.min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
+    /// The ground plans of the buildings, without their footbridges and far platforms.
+    pub fn plots(&self) -> impl Iterator<Item = crate::paving::Plot> {
+        self.stands.iter().map(|s| s.kind.solid.plot(s.root))
+    }
+
     /// All that water mirrors of stations: the models that make them and the people
     /// on their footbridges.
     pub fn mirrored(&self) -> impl Iterator<Item = Drawn<'_>> {

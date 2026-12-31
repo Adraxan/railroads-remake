@@ -41,7 +41,7 @@ pub fn places(plots: &[Plot], monuments: &[usize], share: f32, world: &World) ->
 }
 
 /// The way out of a house over one of its sides.
-fn away(plot: &Plot, side: usize) -> Vec2 {
+pub(crate) fn away(plot: &Plot, side: usize) -> Vec2 {
     let middle = (plot[0] + plot[2]) / 2.0;
     let out = (plot[(side + 1) % 4] - plot[side]).perp().normalize_or_zero();
     if out.dot(plot[side] - middle) > 0.0 { out } else { -out }
@@ -60,7 +60,7 @@ fn before(plot: &Plot) -> Vec<[Vec2; 3]> {
 }
 
 /// Whether a point is on a plot, or that near to it.
-fn inside(plot: &Plot, p: Vec2, near: f32) -> bool {
+pub(crate) fn inside(plot: &Plot, p: Vec2, near: f32) -> bool {
     (0..4).all(|k| away(plot, k).dot(p - plot[k]) < near)
 }
 

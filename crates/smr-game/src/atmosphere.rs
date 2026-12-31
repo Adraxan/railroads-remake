@@ -25,7 +25,15 @@ pub struct Sky {
     phase: f32,
     night: f32,
     gold: f32,
+    /// The part of the day gone since noon.
+    day: f32,
     pub previous: [f32; 3],
+}
+
+fn air(day: f32) -> [f32; 2] {
+    let near = |hour: f32, wide: f32| (-((day - hour + 0.5).rem_euclid(1.0) - 0.5).powi(2) / (wide * wide)).exp();
+    let sun = 0.5 + 0.5 * ((day - 0.05) * TAU).cos();
+    [0.2 + 0.8 * sun, (0.35 + 0.2 * sun + 0.55 * near(0.27, 0.1) + 0.35 * near(0.76, 0.07)).min(1.0)]
 }
 
 impl Sky {
@@ -42,6 +50,7 @@ impl Sky {
                 self.phase
             }
         };
+        self.day = phase.rem_euclid(1.0);
         let altitude = (phase * TAU).cos();
         self.night = (0.33 - altitude * 1.6).clamp(0.0, 1.0);
         self.gold = (1.0 - altitude.abs() * 2.2).max(0.0).powi(2);
@@ -60,6 +69,12 @@ impl Sky {
     /// 0 by day, 1 at night.
     pub fn night(&self) -> f32 {
         self.night
+    }
+
+    /// How strong the wind is, 1 early in the afternoon and nearly calm at night, and how many of the
+    /// stoves in the houses burn, most in the evening and some more in the morning than at noon.
+    pub fn air(&self) -> [f32; 2] {
+        air(self.day)
     }
 
     /// The dark of the night: it takes away light and adds a breath of blue.
@@ -196,6 +211,15 @@ fn gradient(top: Color, bottom: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_air_is_calm_at_night_and_stoves_burn_in_the_evening() {
+        let [noon, evening, night, morning] = [0.0, 0.25, 0.5, 0.75].map(air);
+        assert!(night[0] < 0.25 && night[0] < evening[0].min(morning[0]) && noon[0] > 0.95);
+        assert!(evening[1] > morning[1] && morning[1] > noon[1] && noon[1] > night[1]);
+        // it goes round without a jump
+        assert!((air(0.0)[1] - air(0.9999)[1]).abs() < 0.01);
+    }
 
     #[test]
     fn weather_discs_close_the_fan() {

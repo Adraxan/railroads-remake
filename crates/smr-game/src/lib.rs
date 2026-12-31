@@ -5,6 +5,7 @@ pub mod ai;
 pub mod ani;
 pub mod anim;
 pub mod assets;
+pub mod avenues;
 mod bake;
 pub mod bigmap;
 mod boxcar;

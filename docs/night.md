@@ -25,8 +25,9 @@ An old engine that still runs is given newer lamps after some twenty years. The 
 gentler light was chosen.
 
 ## Streets and cities by the year
-The option "Grand Cities" gives the towns streets, and lets the large ones show their rank: the houses rise a little towards the middle,
-the landmark is larger and stands on a paved square. Where the houses stand and all of the game stays as it was.
+The option "Grand Cities" gives the towns streets, trees, lanterns and smoking chimneys, and lets the large ones show their rank: the
+houses rise a little towards the middle, the landmark is larger and stands on a paved square. Where the houses stand and all of the game
+stays as it was.
 
 Streets begin as earth. Broken stone comes first, then set stones and pavements with a kerb, from the middle of the large towns outwards.
 Europe has them earlier and keeps the stones of its old towns; America gets brick from the 1870s on. Asphalt starts in the 1870s with the
@@ -43,6 +44,14 @@ two houses) is an estimate.
   ([`streets.rs`](../crates/smr-game/src/streets.rs)). Nothing gets through a wall, and a slope beyond the houses stays dark.
 - **Signals.** Red while a train is in the block, green when it is free, as before. Their lenses shine after dark, with a faint glow
   ([`headlights.rs`](../crates/smr-game/src/headlights.rs)).
+- **Cars.** The lit windows of the cars shine over the moonlight, and a faint lamp burns in empty ones. The place and width of each window
+  is read from the model, so its light falls on the ground right in front of it. Oil and gas flicker by about a twentieth, each window in
+  its own time; electric light does not.
+- **Lanterns.** They stand along the streets by the year and the size of the town ([`lanterns.rs`](../crates/smr-game/src/lanterns.rs));
+  from afar each is only a small point.
+- **Trees.** How many, how tall and in what green follows the country around the town ([`avenues.rs`](../crates/smr-game/src/avenues.rs)).
+- **Smoke.** Chimneys smoke more in the evening and in the cold, and the wind turns and calms down in the course of the day
+  ([`chimneys.rs`](../crates/smr-game/src/chimneys.rs)).
 - **Glass.** As much of the map is seen through the pages at night as by day; they only get a little darker
   ([`glass.rs`](../crates/smr-game/src/glass.rs)).
 

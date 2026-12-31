@@ -49,6 +49,8 @@ uniform vec3 glow;
 uniform vec3 own;
 uniform vec3 sunlit;
 uniform vec3 sun;
+uniform vec3 burns;
+varying float burn;
 void main() {
     vec4 p = vec4(place.xyz, 1.0);
     vec3 d = facing(place.w);
@@ -74,6 +76,10 @@ void main() {
     // the card's own light has the colour of the vertex in it, but for what glows
     if (plain > 1.5) light = glow + col.rgb * light;
     light = min(light, 1.0);
+    // each lamp is a little brighter or darker than the next (the same as `burn` below)
+    float k = place.y * 0.37 + burns.z * 0.011;
+    burn = 1.0 + burns.x * sin(k * 5.3 + 1.7) * sin(k * 2.1)
+        + burns.y * (0.6 * sin(burns.z * 7.1 + k * 3.0) * sin(burns.z * 2.3 + k) + 0.4 * sin(burns.z * 12.7 + k * 5.0));
 }
 "#;
 
@@ -97,6 +103,7 @@ uniform vec3 hilight;
 uniform vec3 paint;
 // how see-through it is
 uniform float clear;
+varying float burn;
 // train_view_lights_direct.nif (three directional lights, one point light) over the 0.45
 // ambient the Customize Train view sets
 vec3 studio_light(vec3 n) {
@@ -131,7 +138,7 @@ void main() {
         vec3 l = mix(t.rgb / 12.92, pow((t.rgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, t.rgb)) * mix(paint, vec3(1.0), texture2D(NormalMap, uv).a);
         c = mix(l * 12.92, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, l)) * studio_light(normalize(n));
     } else if (plain > 0.5) {
-        c = (plain > 1.5 ? s.rgb : t.rgb) * light + hilight;
+        c = ((plain > 1.5 ? s.rgb : t.rgb) * light + hilight) * burn;
     } else {
         // rails take half of a shadow
         vec3 lit = shadowed > 0.5 && shadowed < 1.5 ? min(texture2D(Shadow, shadow_uv(at)).rgb + 0.5, 1.0) : vec3(1.0);
@@ -222,6 +229,67 @@ struct Part {
     slides: Option<Slides>,
 }
 
+/// A window in the side of a car, as the model stands: its middle, half of how long it is, and the way out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pane {
+    pub at: Vec3,
+    pub half: f32,
+    pub out: Vec3,
+}
+
+/// How bright the lamp behind a window `along` the car is now, about 1. The shader has the same.
+pub fn burn(along: f32, [uneven, flicker]: [f32; 2], time: f32) -> f32 {
+    let k = along * 0.37 + time * 0.011;
+    1.0 + uneven * (k * 5.3 + 1.7).sin() * (k * 2.1).sin()
+        + flicker * (0.6 * (time * 7.1 + k * 3.0).sin() * (time * 2.3 + k).sin() + 0.4 * (time * 12.7 + k * 5.0).sin())
+}
+
+/// The windows in the sides of a car, from the faces of its glass. The car stands along `along`.
+fn panes(positions: &[[f32; 3]], normals: &[[f32; 3]], triangles: &[[u32; 3]], along: Vec3) -> Vec<Pane> {
+    let across = Vec3::Z.cross(along);
+    // of each side: from where to where along the car, and the middle of that
+    let mut all: Vec<(f32, [f32; 2], Vec3)> = Vec::new();
+    for t in triangles {
+        let [a, b, c] = t.map(|k| Vec3::from(positions[k as usize]));
+        let out = (b - a).cross(c - a).normalize_or_zero().dot(across);
+        if out.abs() < 0.7 {
+            continue;
+        }
+        let side = normals.get(t[0] as usize).map_or(out, |n| Vec3::from(*n).dot(across)).signum();
+        let xs = [a, b, c].map(|v| v.dot(along));
+        let (low, high) = (xs[0].min(xs[1]).min(xs[2]), xs[0].max(xs[1]).max(xs[2]));
+        all.push((side, [low, high], (a + b + c) / 3.0));
+    }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1[0].total_cmp(&b.1[0])));
+    let mut panes: Vec<(f32, [f32; 2], Vec3, f32)> = Vec::new();
+    for (side, [low, high], middle) in all {
+        match panes.last_mut() {
+            // (the two halves of one, or one above the other)
+            Some(l) if l.0 == side && low < l.1[1] - 0.05 => (l.1[1], l.2, l.3) = (l.1[1].max(high), l.2 + middle, l.3 + 1.0),
+            _ => panes.push((side, [low, high], middle, 1.0)),
+        }
+    }
+    panes
+        .into_iter()
+        .map(|(side, [low, high], sum, count)| {
+            let middle = sum / count;
+            Pane { at: middle + along * ((low + high) / 2.0 - middle.dot(along)), half: (high - low) / 2.0, out: across * side }
+        })
+        .collect()
+}
+
+impl Part {
+    fn shines(&self) -> bool {
+        self.surface.plain.is_some_and(shines)
+    }
+}
+
+/// Glass that is bright of itself, day and night: the windows of a car with people in it, the lens of a signal.
+fn shines(l: crate::model::Plain) -> bool {
+    const NONE: [f32; 3] = [0.0; 3];
+    l.sun == NONE && (l.own != NONE || l.glow != NONE) || l.fixed && l.glow != NONE
+}
+
 /// A model in the card's memory.
 pub struct GpuModel {
     parts: Vec<Part>,
@@ -230,6 +298,8 @@ pub struct GpuModel {
     pub max: Vec3,
     /// Its parts move, out of the box too.
     posed: bool,
+    /// The windows it has light in, if it is a car.
+    pub panes: Vec<Pane>,
 }
 
 fn bytes(c: [f32; 4]) -> [u8; 4] {
@@ -285,7 +355,7 @@ impl Laid {
 
 impl GpuModel {
     pub fn new(min: Vec3, max: Vec3) -> Self {
-        Self { parts: Vec::new(), min, max, posed: false }
+        Self { parts: Vec::new(), min, max, posed: false, panes: Vec::new() }
     }
 
     fn push(
@@ -347,6 +417,10 @@ impl GpuModel {
             Binding::Skin(_, weights, _) => Some(weights.iter().map(|w| held(w)).collect()),
         };
         let indices: Vec<u32> = p.triangles.iter().flatten().copied().collect();
+        if self.panes.is_empty() && p.surface.plain.is_some_and(shines) {
+            let size = self.max - self.min;
+            self.panes = panes(&p.positions, &p.normals, &p.triangles, if size.y > size.x { Vec3::Y } else { Vec3::X });
+        }
         self.posed = true;
         self.push(&vertices, held.as_deref(), &indices, texture, maps, p.surface, of);
         self.lay(p, of);
@@ -416,13 +490,27 @@ pub struct Drawn<'a> {
     pub turn: u8,
 }
 
+/// How much light burns in a car with nobody in it: a lamp or two, turned low.
+const EMPTY: f32 = 0.35;
+
 impl Drawn<'_> {
     /// How solid a part is, 0 to 1.
     fn solid(&self, p: &Part) -> f32 {
-        if p.surface.turn.is_some_and(|[one, of]| self.turn % of != one) {
+        if !self.takes(p) {
             return 0.0;
         }
         self.solid * self.pose.and_then(|q| q.0.get(p.of)).map_or(1.0, |q| q.solid)
+    }
+
+    /// Whether it is this one's turn to show a part.
+    fn takes(&self, p: &Part) -> bool {
+        p.surface.turn.is_none_or(|[one, of]| self.turn % of == one)
+    }
+
+    /// Whether its windows are lit: 1 with people in it, less for an empty car, 0 without any.
+    pub fn lit(&self) -> f32 {
+        let of = |p: &Part| if self.solid(p) > 0.01 { 1.0 } else { EMPTY };
+        self.model.parts.iter().filter(|p| p.shines() && self.takes(p)).map(of).fold(0.0, f32::max)
     }
 
     /// Is any of it seen through?
@@ -457,6 +545,8 @@ struct Numbers {
     hilight: [f32; 3],
     paint: [f32; 3],
     clear: f32,
+    /// Lamps behind glass: how uneven they burn, how much they flicker, and the time with a start of its own.
+    burns: [f32; 3],
 }
 
 #[repr(C)]
@@ -506,6 +596,7 @@ impl Program {
                 mq::UniformDesc::new("hilight", mq::UniformType::Float3),
                 mq::UniformDesc::new("paint", mq::UniformType::Float3),
                 mq::UniformDesc::new("clear", mq::UniformType::Float1),
+                mq::UniformDesc::new("burns", mq::UniformType::Float3),
             ];
             let mut attributes = Packed::INPUTS.to_vec();
             if posed {
@@ -595,6 +686,7 @@ impl Shade {
             hilight: [0.0; 3],
             paint: [1.0; 3],
             clear: 0.0,
+            burns: [0.0; 3],
         };
         Self { program, light, numbers: Cell::new(numbers), eye: Cell::default(), cube, shadow: RefCell::new(shadow), env }
     }
@@ -636,8 +728,11 @@ impl Shade {
 
     /// Add the light of the windows of cars with people in them, or of the lenses of signals, to the picture: only the glass that
     /// shines of itself, in this colour.
-    pub fn draw_windows<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>, light: [f32; 3]) {
+    /// `burns`: how uneven they are from window to window, and how much they flicker.
+    pub fn draw_windows<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>, light: [f32; 3], burns: [f32; 2]) {
+        self.set(|n| n.burns = [burns[0], burns[1], get_time() as f32]);
         self.draw_parts(all.into_iter().collect(), |_| true, |_| false, Some(light));
+        self.set(|n| n.burns = [0.0; 3]);
     }
 
     fn draw_parts(&self, all: Vec<Drawn>, which: impl Fn(f32) -> bool, hides: impl Fn(&Surface) -> bool, windows: Option<[f32; 3]>) {
@@ -648,12 +743,12 @@ impl Shade {
         let (mut order, mut late) = (Vec::new(), Vec::new());
         for d in &all {
             let far = d.at.transform_point3((d.model.min + d.model.max) * 0.5).distance_squared(eye);
-            for p in d
-                .model
-                .parts
-                .iter()
-                .filter(|p| d.solid(p) > 0.01 && which(d.solid(p)) && (windows.is_none() || p.surface.plain.is_some_and(|l| l.fixed)))
-            {
+            // (the bright glass of an empty car is hidden, but a lamp may burn in it)
+            let shown = |p: &&Part| match windows {
+                Some(_) => p.shines() && d.takes(p),
+                None => d.solid(p) > 0.01 && which(d.solid(p)),
+            };
+            for p in d.model.parts.iter().filter(shown) {
                 if p.surface.late { late.push((far, d, p)) } else { order.push((d, p)) }
             }
         }
@@ -693,7 +788,11 @@ impl Shade {
                     _ => (0.0, [0.0; 3], [0.0; 3], [0.0; 3]),
                 };
                 if let Some(light) = windows {
-                    (n.glow, n.own, n.sunlit, n.hilight) = (light, [0.0; 3], [0.0; 3], [0.0; 3]);
+                    (n.plain, n.glow, n.own, n.sunlit, n.hilight) = (2.0, light, [0.0; 3], [0.0; 3], [0.0; 3]);
+                    if d.solid(p) <= 0.01 {
+                        // only the light, not the people
+                        (n.glow, n.hilight, n.clear) = ([0.0; 3], light.map(|c| c * EMPTY * 0.33), 0.0);
+                    }
                 }
                 // its maps matter only where the scene lights it by them, or for where its paint goes
                 let mapped = lit && (n.plain < 0.5 && matches!(self.light, Light::Scene | Light::Track) || self.light == Light::Studio);
@@ -725,6 +824,26 @@ impl Shade {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_window_of_a_car_is_found_once() {
+        // two windows on the right side of a car along Y, one on the left, and one in its end
+        let (mut positions, mut normals, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+        let mut quad = |corners: [[f32; 3]; 4], normal: [f32; 3]| {
+            let k = positions.len() as u32;
+            positions.extend(corners);
+            normals.extend([normal; 4]);
+            triangles.extend([[k, k + 1, k + 2], [k, k + 2, k + 3]]);
+        };
+        for y in [-20.0, 10.0] {
+            quad([[5.0, y, 20.0], [5.0, y + 8.0, 20.0], [5.0, y + 8.0, 30.0], [5.0, y, 30.0]], [1.0, 0.0, 0.0]);
+        }
+        quad([[-5.0, 0.0, 20.0], [-5.0, 6.0, 20.0], [-5.0, 6.0, 30.0], [-5.0, 0.0, 30.0]], [-1.0, 0.0, 0.0]);
+        quad([[-2.0, 40.0, 20.0], [2.0, 40.0, 20.0], [2.0, 40.0, 30.0], [-2.0, 40.0, 30.0]], [0.0, 1.0, 0.0]);
+        let mut all: Vec<_> = panes(&positions, &normals, &triangles, Vec3::Y).iter().map(|q| (q.at.y, q.half, q.out.x)).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(all, [(-16.0, 4.0, 1.0), (3.0, 3.0, -1.0), (14.0, 4.0, 1.0)]);
+    }
 
     #[test]
     fn a_vertex_keeps_its_four_strongest_bones() {

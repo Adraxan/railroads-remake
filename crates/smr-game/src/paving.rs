@@ -39,6 +39,8 @@ pub struct Paving {
     half: f32,
     /// Of each town what it was drawn for, and where.
     towns: Vec<(u64, [usize; 4])>,
+    /// The track it was drawn for, and what that leaves of the ground of each town.
+    track: (u64, Vec<u64>),
 }
 
 impl Paving {
@@ -46,7 +48,7 @@ impl Paving {
         let wide = world.grid as f32 * SPACING;
         let sheet = Texture2D::from_rgba8(SIDE as u16, SIDE as u16, &vec![0; SIDE * SIDE * 4]);
         sheet.set_filter(FilterMode::Linear);
-        Self { sheet, dot: wide / SIDE as f32, half: wide / 2.0, towns: Vec::new() }
+        Self { sheet, dot: wide / SIDE as f32, half: wide / 2.0, towns: Vec::new(), track: (0, Vec::new()) }
     }
 
     /// One over the width of the map, for the shader.
@@ -55,11 +57,16 @@ impl Paving {
     }
 
     /// Draw the towns anew that have changed; `towns` has the houses of each, `squares` its landmark.
-    pub fn lay(&mut self, world: &World, towns: &[Vec<Plot>], squares: &[Option<[f32; 2]>]) {
+    /// `track` stands for all track there is: none of it is paved over.
+    pub fn lay(&mut self, world: &World, towns: &[Vec<Plot>], squares: &[Option<[f32; 2]>], track: u64) {
+        if self.track.0 != track || self.track.1.len() != towns.len() {
+            self.track = (track, towns.iter().map(|plots| ground(world, plots)).collect());
+        }
         self.towns.resize(towns.len(), (0, [0; 4]));
-        for ((plots, was), square) in towns.iter().zip(&mut self.towns).zip(squares) {
+        for (((plots, was), square), ground) in towns.iter().zip(&mut self.towns).zip(squares).zip(&self.track.1) {
             let mut now = std::hash::DefaultHasher::new();
             plots.iter().flatten().for_each(|p| [p.x.to_bits(), p.y.to_bits()].hash(&mut now));
+            ground.hash(&mut now);
             let now = now.finish();
             if was.0 == now {
                 continue;
@@ -68,9 +75,12 @@ impl Paving {
             let low = plots.iter().flatten().copied().reduce(Vec2::min).map_or(Vec2::ZERO, |p| bounds(p - FAR));
             let high = plots.iter().flatten().copied().reduce(Vec2::max).map_or(Vec2::ZERO, |p| bounds(p + FAR));
             let clip = |v: f32| (v.max(0.0) as usize).min(SIDE);
-            let mut all = [clip(low.x), clip(low.y), clip(high.x.ceil()), clip(high.y.ceil())];
+            let own = [clip(low.x), clip(low.y), clip(high.x.ceil()), clip(high.y.ceil())];
+            let mut all = own;
             // over what was there before
-            if was.1[2] > was.1[0] {
+            if plots.is_empty() {
+                all = was.1;
+            } else if was.1[2] > was.1[0] {
                 all = [all[0].min(was.1[0]), all[1].min(was.1[1]), all[2].max(was.1[2]), all[3].max(was.1[3])];
             }
             let (wide, tall) = (all[2] - all[0], all[3] - all[1]);
@@ -99,9 +109,23 @@ impl Paving {
                 let image = Image { bytes, width: wide as u16, height: tall as u16 };
                 self.sheet.update_part(&image, all[0] as i32, all[1] as i32, wide as i32, tall as i32);
             }
-            *was = (now, all);
+            *was = (now, own);
         }
     }
+}
+
+/// Stands for where there is track on the ground of a town.
+fn ground(world: &World, plots: &[Plot]) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    let corners = || plots.iter().flatten().copied();
+    if let (Some(low), Some(high)) = (corners().reduce(Vec2::min), corners().reduce(Vec2::max)) {
+        let on = |p: Vec2| world.to_grid(p.to_array()).map(|v| v.clamp(0.0, world.grid as f32 - 1.0) as usize);
+        let ([c0, r0], [c1, r1]) = (on(low - FAR), on(high + FAR));
+        for (r, c) in (r0.min(r1)..=r0.max(r1)).flat_map(|r| (c0.min(c1)..=c0.max(c1)).map(move |c| (r, c))) {
+            (world.material[world.index(c, r)] == GRAVEL).hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// The houses that make up the town. A hut on its own has no street.
