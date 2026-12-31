@@ -126,7 +126,7 @@ fn chimneys(points: &[Vec3]) -> Vec<Vec3> {
         while k < one.len() {
             let from = one[k];
             left.retain(|p| {
-                let near = (top.z - p.z) < 0.006 * tall && (p.truncate() - from.truncate()).abs().max_element() < 0.09 * wide;
+                let near = (top.z - p.z) < 0.006 * tall && (p.truncate() - from.truncate()).abs().max_element() < 0.12 * wide;
                 if near {
                     one.push(*p);
                 }
