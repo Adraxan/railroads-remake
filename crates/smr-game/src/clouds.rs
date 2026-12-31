@@ -51,17 +51,20 @@ impl Clouds {
         picture_at(Vec2::ZERO, time)
     }
 
-    /// The clouds themselves, over everything else, for a camera at `eye`.
-    pub fn draw(&mut self, eye: Vec3, time: f32, dt: f32) {
+    /// The clouds themselves, over everything else, for a camera at `eye`. `night`: 0 by day, 1 at night,
+    /// when the moon leaves them darker and thinner.
+    pub fn draw(&mut self, eye: Vec3, time: f32, dt: f32, night: f32) {
         let k = ((eye.z - 150.0 - 5000.0) / 300.0).clamp(0.0, 1.0);
         let step = if k > 0.0 { -dt } else { dt };
         self.left = (self.left + step * 0.1).clamp(0.0, 1.0);
         if k * self.left == 0.0 {
             return;
         }
+        let [r, g, b] = [0.55, 0.5, 0.4].map(|less| 1.0 - less * night);
+        let color = Color::new(r, g, b, k * self.left * (1.0 - 0.25 * night));
         let corner = |x: f32, y: f32| {
             let uv = picture_at(vec2(x, y), time);
-            Vertex::new(x, y, HIGH, uv.x, uv.y, Color::new(1.0, 1.0, 1.0, k * self.left))
+            Vertex::new(x, y, HIGH, uv.x, uv.y, color)
         };
         let far = self.reach;
         // (the lights of the night come later, and are seen through them)

@@ -28,6 +28,8 @@ pub struct Wagon {
     pace: [f32; 3],
     /// How solid it is: it comes into sight over half a second.
     pub solid: f32,
+    /// How far its lamps are turned up at night; None before it was seen.
+    pub lamp: Option<f32>,
     /// What is to come up of that animation, and which moment it is seen at.
     pub coming: Coming,
     pub acts: Vec<Act>,
@@ -35,11 +37,18 @@ pub struct Wagon {
 
 impl Default for Wagon {
     fn default() -> Self {
-        Self { act: STAND + 1, at: BEFORE, pace: [1.0; 3], solid: 0.0, coming: Coming::default(), acts: Vec::new() }
+        Self { act: STAND + 1, at: BEFORE, pace: [1.0; 3], solid: 0.0, lamp: None, coming: Coming::default(), acts: Vec::new() }
     }
 }
 
 impl Wagon {
+    /// Turns its lamps up or down towards `aim`, in some two seconds.
+    pub fn turn_lamps(&mut self, aim: f32, dt: f32) -> f32 {
+        let was = self.lamp.unwrap_or(aim);
+        let now = was + (aim - was).clamp(-dt / 2.5, dt / 2.5);
+        *self.lamp.insert(now)
+    }
+
     /// Cargo comes in from `track`: at an annex as the animation has it, in a city `turn` seconds
     /// of loading set the pace. There the original divides the wrong way round and
     /// starts from the pace of the last time, so a wagon fills ever more slowly to the eye.

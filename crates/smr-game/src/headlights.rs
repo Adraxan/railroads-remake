@@ -161,7 +161,10 @@ impl Headlights {
             let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
             for p in panes {
                 let burn = smr_game::meshes::burn(p.at.y, burns, time);
-                beside(&mut mesh, at, p, low, world, camera.position, Color::new(r, g, b, 0.8 * lit * burn));
+                // (how far it is to the next window on this side)
+                let same = panes.iter().filter(|q| q.out.dot(p.out) > 0.5).map(|q| (q.at.y - p.at.y).abs());
+                let next = same.filter(|d| *d > 1.0).fold(f32::MAX, f32::min);
+                beside(&mut mesh, at, (p, next), low, world, camera.position, Color::new(r, g, b, 0.68 * lit * burn));
             }
             for _ in 0..2 {
                 draw_mesh(&mesh);
@@ -226,8 +229,9 @@ const BESIDE: f32 = 9000.0;
 /// The bed of track is flat so far from its middle, and ends so far from it.
 const BED: [f32; 2] = [38.0, 55.0];
 
-/// The light of one window on the ground beside its car: as wide as the window at first, then wider.
-fn beside(mesh: &mut Mesh, at: Mat4, pane: &Pane, low: f32, world: &World, eye: Vec3, color: Color) {
+/// The light of one window on the ground beside its car: as wide as the window at first, then wider. Where
+/// the light of the `next` window falls too, each gives its share only.
+fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, world: &World, eye: Vec3, color: Color) {
     const ALONG: u16 = 2;
     const AWAY: u16 = 7;
     let (middle, out) = (at.transform_point3(pane.at), at.transform_vector3(pane.out).normalize_or_zero());
@@ -246,12 +250,14 @@ fn beside(mesh: &mut Mesh, at: Mat4, pane: &Pane, low: f32, world: &World, eye: 
     for (j, i) in (0..=AWAY).flat_map(|j| (0..=ALONG).map(move |i| (j, i))) {
         let (t, s) = (j as f32 / AWAY as f32, i as f32 / ALONG as f32 * 2.0 - 1.0);
         let away = 2.0 + t * reach;
-        let p = middle + out * away + along * (s * (half * 1.25 + 20.0 * t));
+        let wide = half * 1.25 + 20.0 * t;
+        let share = (next / (2.0 * wide)).min(1.0);
+        let p = middle + out * away + along * (s * wide);
         let ground = ground_at(p);
         let slope = ((from + away - BED[0]) / (BED[1] - BED[0])).clamp(0.0, 1.0);
         let on = p.truncate().extend(ground.max(rails + (ground - rails) * slope));
         let on = on + (eye - on).normalize_or_zero() * (2.0 + on.distance(eye) * 0.002);
-        mesh.vertices.push(Vertex::new2(on, vec2(s, t), Color { a: color.a * left, ..color }));
+        mesh.vertices.push(Vertex::new2(on, vec2(s, t), Color { a: color.a * left * share, ..color }));
     }
     let row = ALONG + 1;
     let quads = (0..AWAY).flat_map(|j| (0..ALONG).map(move |i| first + j * row + i));

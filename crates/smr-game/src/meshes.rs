@@ -488,6 +488,8 @@ pub struct Drawn<'a> {
     pub solid: f32,
     /// Its place in a train, for the parts that take turns.
     pub turn: u8,
+    /// How far the lamps behind its windows are turned up, 0 to 1.
+    pub lamp: f32,
 }
 
 /// How much light burns in a car with nobody in it: a lamp or two, turned low.
@@ -507,7 +509,7 @@ impl Drawn<'_> {
         p.surface.turn.is_none_or(|[one, of]| self.turn % of == one)
     }
 
-    /// Whether its windows are lit: 1 with people in it, less for an empty car, 0 without any.
+    /// How far its lamps should be turned up: 1 with people in it, less for an empty car, 0 without windows.
     pub fn lit(&self) -> f32 {
         let of = |p: &Part| if self.solid(p) > 0.01 { 1.0 } else { EMPTY };
         self.model.parts.iter().filter(|p| p.shines() && self.takes(p)).map(of).fold(0.0, f32::max)
@@ -521,7 +523,7 @@ impl Drawn<'_> {
 
 impl<'a> From<&'a GpuModel> for Drawn<'a> {
     fn from(model: &'a GpuModel) -> Self {
-        Self { model, pose: None, at: Mat4::IDENTITY, hilight: Vec3::ZERO, paint: Vec3::ONE, solid: 1.0, turn: 0 }
+        Self { model, pose: None, at: Mat4::IDENTITY, hilight: Vec3::ZERO, paint: Vec3::ONE, solid: 1.0, turn: 0, lamp: 1.0 }
     }
 }
 
@@ -787,11 +789,11 @@ impl Shade {
                     }
                     _ => (0.0, [0.0; 3], [0.0; 3], [0.0; 3]),
                 };
-                if let Some(light) = windows {
+                if let Some(light) = windows.map(|w| w.map(|c| c * d.lamp)) {
                     (n.plain, n.glow, n.own, n.sunlit, n.hilight) = (2.0, light, [0.0; 3], [0.0; 3], [0.0; 3]);
                     if d.solid(p) <= 0.01 {
                         // only the light, not the people
-                        (n.glow, n.hilight, n.clear) = ([0.0; 3], light.map(|c| c * EMPTY * 0.33), 0.0);
+                        (n.glow, n.hilight, n.clear) = ([0.0; 3], light.map(|c| c * 0.33), 0.0);
                     }
                 }
                 // its maps matter only where the scene lights it by them, or for where its paint goes

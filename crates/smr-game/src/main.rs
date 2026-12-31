@@ -3868,7 +3868,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let cleared = buy.as_ref().is_some_and(|d| d.picking.is_some());
         floats.retain(|f| get_time() - f.3 < toolui::RISE && !cleared);
         if !opts.no_clouds {
-            clouds.draw(camera.position, clouds_at, dt);
+            clouds.draw(camera.position, clouds_at, dt, atmosphere.night());
         }
         // ---------- 2D overlay ----------
         set_default_camera();
@@ -4479,6 +4479,8 @@ struct Vehicle {
     solid: f32,
     /// Its place in the train, see `Surface::turn`.
     turn: u8,
+    /// How far its lamps are turned up.
+    lamp: f32,
 }
 
 impl Vehicle {
@@ -4491,6 +4493,7 @@ impl Vehicle {
             paint: self.paint,
             solid: self.solid,
             turn: self.turn,
+            lamp: self.lamp,
         }
     }
 }
@@ -5536,7 +5539,7 @@ impl Models {
     fn lit_cars(&self, view_proj: Mat4) -> impl Iterator<Item = (Mat4, &[smr_game::meshes::Pane], f32, f32)> {
         let f = smr_game::frustum::Frustum::new(view_proj);
         let seen = self.vehicles_now.iter().filter(move |v| !v.model.panes.is_empty() && f.sees_sphere(v.at.w_axis.truncate(), 500.0));
-        seen.map(|v| (v.at, &v.model.panes[..], v.drawn().lit(), v.model.min.z)).filter(|c| c.2 > 0.0)
+        seen.filter(|v| v.drawn().lit() > 0.0).map(|v| (v.at, &v.model.panes[..], v.lamp, v.model.min.z))
     }
 
     /// The signals among what stands at the track, and their lenses.
@@ -5658,6 +5661,7 @@ impl Models {
                     paint: Vec3::ONE,
                     solid: 1.0,
                     turn: 0,
+                    lamp: 1.0,
                 });
             }
             let kind = period::lamps(t.engine.year, game.calendar.year as i32, game.world.europe);
@@ -5686,6 +5690,7 @@ impl Models {
                 paint,
                 solid: clear,
                 turn: 0,
+                lamp: 1.0,
             });
         }
         front -= em.couplings.length() * ENGINE_SCALE;
@@ -5714,15 +5719,10 @@ impl Models {
                 };
                 smr_game::trucks::run(&r.body.trucks, &mut pose, t.shown / scale, rail);
             }
-            self.vehicles_now.push(Vehicle {
-                model: r.gpu.clone(),
-                pose,
-                at: stands,
-                hilight,
-                paint,
-                solid: clear * wagon.solid,
-                turn: k as u8,
-            });
+            let mut car =
+                Vehicle { model: r.gpu.clone(), pose, at: stands, hilight, paint, solid: clear * wagon.solid, turn: k as u8, lamp: 1.0 };
+            car.lamp = wagon.turn_lamps(car.drawn().lit(), get_frame_time().min(0.1));
+            self.vehicles_now.push(car);
         }
         Some(())
     }
