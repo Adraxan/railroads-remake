@@ -1156,7 +1156,7 @@ fn key_cap(r: Rect, label: &str, size: f32, face: Face, row: f32) {
     // (the line's middle in the button's; larger letters stand lower in theirs)
     let low = if size > 14.0 { 2.0 } else { 0.0 };
     let y = r.y + ((r.h + 7.0) * 0.5).floor() + low + if row == 2.0 { 1.0 } else { 0.0 };
-    dropped(label, x, y, size, face, crate::glass::ink(if on { Color::from_rgba(26, 26, 26, 255) } else { Color::from_rgba(90, 90, 90, 255) }), crate::glass::shade(WHITE));
+    dropped(label, x, y, size, face, if on { Color::from_rgba(26, 26, 26, 255) } else { Color::from_rgba(90, 90, 90, 255) }, crate::glass::steel(WHITE));
 }
 
 /// The theme's check box with its label; `r` = where a click counts, the box 16 px at its left.

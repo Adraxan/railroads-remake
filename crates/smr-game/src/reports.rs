@@ -172,8 +172,8 @@ pub fn skin(tex: &mut UiTex, name: &str, to: Rect, margins: [f32; 4], fill: Fill
 }
 
 fn brushed(tex: &mut UiTex, r: Rect, [l, t, rr, b]: [f32; 4]) {
-    if let Some(m) = tex.veil("brushedmetal.tga", false).filter(|_| !glass::on()) {
-        tile(&m, Rect::new(0.0, 0.0, m.width(), m.height()), Rect::new(r.x + l, r.y + t, r.w - l - rr, r.h - t - b), WHITE);
+    if let Some(m) = tex.veil("brushedmetal.tga", false) {
+        tile(&m, Rect::new(0.0, 0.0, m.width(), m.height()), Rect::new(r.x + l, r.y + t, r.w - l - rr, r.h - t - b), glass::brush(WHITE));
     }
 }
 
@@ -1180,7 +1180,7 @@ impl Reports {
         {
             let y = (y - (t.height() * 0.5).floor()).max(room.y);
             draw_texture(&t, room.x, y, glass::steel(WHITE));
-            line(&now.to_string(), room.x + 8.0, y + (t.height() * 0.5).floor() - 8.0, SMALL, INK, At::Left);
+            glass::plain(|| line(&now.to_string(), room.x + 8.0, y + (t.height() * 0.5).floor() - 8.0, SMALL, INK, At::Left));
         }
         self.clip(None);
     }
