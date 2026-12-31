@@ -37,6 +37,8 @@ fn play(world: World, seed: u64, moves: usize) -> Result<[usize; 8], String> {
     let land = world.clone();
     let mut g = Game::new(world);
     g.players[0].cash = 1_000_000_000;
+    // Easy, Medium and Hard in turn
+    g.routing = (seed % 3) as u8;
     // the first line joins two cities near each other
     let at: Vec<[f32; 2]> = g.world.cities.iter().map(|c| c.pos).collect();
     let mut pairs: Vec<(f32, usize, usize)> = (0..at.len())
@@ -246,8 +248,8 @@ fn play(world: World, seed: u64, moves: usize) -> Result<[usize; 8], String> {
         g.step();
         check(&g).map_err(|e| format!("seed {seed}: later step {k}: {e}"))?;
         for (h, t) in held.iter_mut().zip(&g.trains) {
-            // (also just where it is to stop)
-            *h |= t.block_limit <= t.limit;
+            // (also just where it is to stop, and on Hard at a stop it may not leave)
+            *h |= t.block_limit <= t.limit || g.routing > 1 && t.table.shut;
         }
     }
     for (i, t) in g.trains.iter().enumerate().take(before.len()) {
