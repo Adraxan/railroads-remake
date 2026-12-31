@@ -1689,6 +1689,8 @@ impl Game {
             }
         }
         t.ran.clear();
+        // (and it waits for the track ahead from the beginning)
+        t.stuck = 0;
         // (as a new train's: past the platforms others stand at when there is such a loop)
         let legs = self.net.whole_loop_past(stops, &taken).or_else(|| self.net.whole_loop(stops))?;
         (t.strict, t.diverted) = (self.routing != 0, true);
@@ -2387,6 +2389,8 @@ impl Game {
         for i in self.trains_in_order() {
             if std::mem::take(&mut self.trains[i].leaves) {
                 self.let_go(i);
+                // (turned round it lies over other track, which it has before it looks ahead)
+                self.list_again(&mut lists, i);
             }
             let lead = self.lead(i);
             if self.trains[i].check_arrival(&self.net, lead) {
@@ -2404,10 +2408,7 @@ impl Game {
             } else {
                 self.trains[i].step(&self.net);
             }
-            for l in &mut lists {
-                l.retain(|&j| j != i);
-            }
-            self.occupy(&mut lists, i, |p| self.blocks[p]);
+            self.list_again(&mut lists, i);
         }
     }
 
@@ -2679,6 +2680,14 @@ impl Game {
             self.occupy(&mut lists, i, |p| self.blocks[p]);
         }
         lists
+    }
+
+    /// Train `i` where it is now instead of where it was.
+    fn list_again(&self, lists: &mut [Vec<usize>], i: usize) {
+        for l in &mut *lists {
+            l.retain(|&j| j != i);
+        }
+        self.occupy(lists, i, |p| self.blocks[p]);
     }
 
     fn occupy(&self, lists: &mut [Vec<usize>], i: usize, block: impl Fn(usize) -> usize) {
@@ -4000,6 +4009,53 @@ mod tests {
             steps_until(&mut g, |t| t.stations[1] == stop && t.under_way());
         }
         assert!(crate::health::check(&g).is_empty());
+    }
+
+    /// A train sent another way starts to count its wait for the track ahead anew; other cars alone do not.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_new_route_counts_the_wait_from_the_beginning() {
+        let (mut g, far) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        g.trains[0].stuck = 100;
+        let full = StopPlan { cars: Vec::new(), wait_full: true };
+        g.set_route(0, &[0, 1], &[StopPlan::default(), full]).unwrap();
+        assert_eq!(g.trains[0].stuck, 100);
+        g.set_route(0, &[far, 1], &vec![StopPlan::default(); 2]).unwrap();
+        assert_eq!(g.trains[0].stuck, 0);
+    }
+
+    /// A train that turns round at a stop is in the blocks it then lies over before it looks ahead.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_that_leaves_is_listed_where_it_then_stands() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        while !g.trains[0].leaves || g.trains[0].unlisted {
+            g.step();
+        }
+        let mut lists = g.block_lists();
+        lists.iter_mut().for_each(|l| l.insert(0, 0));
+        g.let_go(0);
+        g.list_again(&mut lists, 0);
+        assert_eq!(lists, g.block_lists());
+    }
+
+    /// Track that is cut in two measures a hair more or less than before: a waiting train goes on counting.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_cut_of_the_track_does_not_end_a_wait() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        let t = &mut g.trains[0];
+        (t.stuck, t.block_limit) = (50, t.dist);
+        let (p, dist) = (t.route()[t.route_index(t.dist)].0, t.dist);
+        g.split_track(p, g.net.pieces[p].curve.length * 0.37).unwrap();
+        g.stuck_tick();
+        assert_eq!(g.trains[0].stuck, 51);
+        assert!((g.trains[0].dist - dist).abs() < 5.0);
     }
 
     /// Sent back to the platform it is just leaving a train runs the way that was laid, and never twice over
