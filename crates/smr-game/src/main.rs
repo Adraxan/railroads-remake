@@ -4,6 +4,7 @@
 mod atmosphere;
 mod finder;
 mod headless;
+mod glass;
 mod headlights;
 mod map_preview;
 mod menu;
@@ -3939,7 +3940,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if covered {
             tips::none();
             top_buttons.clear();
+            glass::set(opts.glass.then(|| atmosphere.night()));
             reports.draw(&game, &mut uitex, &opts, mouse);
+            glass::set(None);
         }
         // a new auction opens its window, unless its alerts are off
         let sold = game.auction.as_ref().map(|a| (a.industry, a.patent));

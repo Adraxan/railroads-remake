@@ -39,6 +39,8 @@ pub struct Options {
     pub weather: usize,
     pub intensity: f32,
     pub lamps: bool,
+    /// The report pages are smoked glass over the map.
+    pub glass: bool,
     pub anisotropy: u8,
     pub mirror_quality: usize,
     pub fxaa: bool,
@@ -121,6 +123,7 @@ impl Default for Options {
             weather: 0,
             intensity: 0.65,
             lamps: true,
+            glass: false,
             anisotropy: 1,
             mirror_quality: 0,
             fxaa: false,
@@ -586,6 +589,7 @@ const SECTIONS: [Section; 9] = [
                 |o, k| o.daylight = k,
             ),
             Row::Check("Town Lights", "Warm lights appear over towns after sunset.", |o| &mut o.lamps),
+            Row::Check("Smoked Glass", "Report pages are dark glass that shows the map, darker in the evening.", |o| &mut o.glass),
             Row::Choice(
                 "Weather",
                 "Changing weather fades between clear skies, mist, rain and snow.",
