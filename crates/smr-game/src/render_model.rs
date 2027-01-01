@@ -1020,7 +1020,9 @@ impl ModelCache {
                 let colors = if clutter { &p.raw_colors } else { &p.colors };
                 let verts: Vec<Packed> =
                     (0..p.positions.len()).map(|k| Packed::new(p.positions[k], p.uvs[k], p.normals[k], colors[k])).collect();
-                let idx: Vec<u32> = p.triangles.iter().flatten().copied().collect();
+                let still = if plain { p.still() } else { Vec::new() };
+                let stands = |t: &&[u32; 3]| still.is_empty() || t.iter().all(|&i| still[i as usize]);
+                let idx: Vec<u32> = p.triangles.iter().filter(stands).flatten().copied().collect();
                 let far = if clutter { crate::far::fewer(&p.positions, &idx) } else { Vec::new() };
                 prepared.push((verts, idx, far, slots, maps, weights));
             }

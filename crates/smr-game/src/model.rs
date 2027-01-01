@@ -135,6 +135,19 @@ pub(crate) enum Binding {
     Skin(Vec<(usize, Xf)>, Vec<Vec<(u16, f32)>>, Option<Own>),
 }
 
+impl SubMesh {
+    /// Of each vertex, whether it follows the bone that most do: bags of mail that come and go have others. Empty
+    /// without bones.
+    pub(crate) fn still(&self) -> Vec<bool> {
+        let Binding::Skin(_, weights, _) = &self.binding else { return Vec::new() };
+        let bone = |w: &Vec<(u16, f32)>| w.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|w| w.0);
+        let mut count = std::collections::BTreeMap::new();
+        weights.iter().filter_map(bone).for_each(|b| *count.entry(b).or_insert(0usize) += 1);
+        let most = count.into_iter().max_by_key(|c| c.1).map(|c| c.0);
+        weights.iter().map(|w| bone(w) == most).collect()
+    }
+}
+
 /// A skinned shape keeps its own place too: what its bones make of it is moved from the root of
 /// the skeleton to where the shape is.
 #[derive(Clone, Debug)]
