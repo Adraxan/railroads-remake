@@ -110,8 +110,8 @@ pub struct PatentDef {
     pub goods: Vec<usize>,
     /// Per-effect `(good, modifier)` pairs.
     pub good_mods: Vec<(usize, f32)>,
-    /// The last effect's fModifier, carried over from the previous patent when absent
-    /// (the parser never resets it: Parsons gets Baldwin's 0.75).
+    /// The last effect's fModifier. Without the patch Parsons has none; it is the patch's 1.15 then
+    /// (the original took the 0.75 of the patent before it, which slowed the trains down).
     pub modifier: f32,
 }
 
@@ -217,13 +217,13 @@ pub fn load_events(install: &Path, scenario: Option<&Path>, goods: &[Good]) -> V
 /// RRT_Patents.xml.
 pub fn load_patents(install: &Path, goods: &[Good]) -> Vec<PatentDef> {
     let Ok(x) = read_xml(&crate::files::file(install, "Assets/XML/RRT_Patents.xml")) else { return Vec::new() };
-    let mut carry = 0.0f32;
     x.tree
         .named("Patent")
         .filter_map(|p| {
             let kind = PATENT_KINDS.iter().position(|k| Some(*k) == p.value("szType"))? as u8;
             let mut list = Vec::new();
             let mut good_mods = Vec::new();
+            let mut carry = if kind == LOCO_POWER { 1.15 } else { 1.0 };
             if let Some(fx) = p.child("Effects") {
                 for e in fx.named("Effect") {
                     if let Some(m) = e.value("fModifier").and_then(atof) {
@@ -321,8 +321,8 @@ impl Game {
         let ok: Vec<usize> = (0..self.world.events.len())
             .filter(|&k| {
                 let e = &self.world.events[k];
-                // the boundary-year month tests are inverted in the original
-                e.earliest.1 <= y && y <= e.latest.1 && (y != e.earliest.1 || m <= e.earliest.0) && (y != e.latest.1 || m >= e.latest.0)
+                // (the original turned the months of the first and the last year round)
+                (e.earliest.1, e.earliest.0) <= (y, m) && (y, m) <= (e.latest.1, e.latest.0)
             })
             .collect();
         if ok.is_empty() {
@@ -373,25 +373,26 @@ impl Game {
             None => self.mayor_wait(),
         };
         left = left.saturating_sub(1);
-        if left == 0 {
+        if left <= 0 {
             left = self.mayor_wait();
-            // with no industry left to ask for the original's count goes below zero for good
-            if self.events.mayor.is_none() && !self.offer_mayor() {
-                left = -1;
+            // (with no industry to ask for, another time: the original never asked again)
+            if self.events.mayor.is_none() {
+                self.offer_mayor();
             }
         }
         self.events.mayor_in = Some(left);
     }
 
     /// The first city industry without a station that has every station of every railroad
-    /// 5000 - k to 10000 + 2k away, for the least k.
+    /// 5000 - k to 10000 + 2k away, for the least k. It goes by the building, which may stand on another
+    /// lot once the city has grown.
     fn mayor_target(&self) -> Option<usize> {
         let stations: Vec<[f32; 2]> = (0..self.net.stations.len()).map(|s| self.station_xyz(s)).map(|p| [p[0], p[1]]).collect();
         let served: Vec<usize> = (0..self.net.stations.len()).flat_map(|s| self.station_producers(s)).collect();
         (self.world.cities.len()..self.producers.len())
             .filter(|p| self.producers[*p].in_city && !served.contains(p))
             .filter_map(|p| {
-                let q = self.producers[p].pos;
+                let q = self.world.industries[p - self.world.cities.len()].at();
                 let k = stations
                     .iter()
                     .map(|s| (s[0] - q[0]).hypot(s[1] - q[1]))
@@ -567,6 +568,27 @@ mod tests {
     use super::*;
     use crate::world::{World, install_dir};
 
+    /// An event may happen from the month it begins in to the month it ends in.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn events_keep_to_their_dates() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.world.events.truncate(1);
+        (g.world.events[0].earliest, g.world.events[0].latest) = ((4, 1940), (9, 1970));
+        let dates =
+            [(3, 1940, false), (4, 1940, true), (12, 1940, true), (1, 1950, true), (1, 1970, true), (9, 1970, true), (10, 1970, false)];
+        for (month, year, due) in dates {
+            (g.calendar.month, g.calendar.year) = (month, year);
+            let before = g.news.len();
+            g.fire_event();
+            assert_eq!(g.news.len() > before, due, "{month}/{year}");
+        }
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn a_mayor_pays_the_first_railroad_to_deliver() {
@@ -610,6 +632,32 @@ mod tests {
 
     #[test]
     #[ignore = "needs the original game"]
+    fn a_mayor_goes_by_where_the_building_stands_now() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        let at = g.world.cities[0].pos;
+        g.players[0].cash = 10_000_000;
+        (0..48)
+            .find_map(|k| {
+                let a = k as f32 * 0.4;
+                g.build_station([at[0] + a.cos() * 600.0, at[1] + a.sin() * 600.0], a).ok()
+            })
+            .expect("a station in the city");
+        let first = g.mayor_target().expect("something to ask for");
+        // the city has grown and its building has gone far off; what it is paid by stays
+        let i = first - g.world.cities.len();
+        g.world.industries[i].lot = Some(([at[0] + 40_000.0, at[1]], 0.0));
+        let next = g.mayor_target();
+        assert!(next.is_some() && next != Some(first));
+        g.world.industries[i].lot = None;
+        assert_eq!(g.mayor_target(), Some(first));
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
     fn mayor_accumulates_partial_carloads() {
         let install = install_dir();
         if !install.exists() {
@@ -646,6 +694,28 @@ mod tests {
         assert_eq!(g.players[0].cash, cash + MAYOR_REWARD);
     }
 
+    /// A mayor who finds nothing to ask for tries again later.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn mayors_do_not_give_up() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        let cities: Vec<bool> = g.producers.iter_mut().map(|p| std::mem::take(&mut p.in_city)).collect();
+        g.events.mayor_in = Some(1);
+        g.mayor_tick();
+        assert!(g.events.mayor.is_none() && g.events.mayor_in.is_some_and(|n| n > 0));
+        for (p, city) in g.producers.iter_mut().zip(cities) {
+            p.in_city = city;
+        }
+        // (a game saved when they had given up)
+        g.events.mayor_in = Some(-1);
+        g.mayor_tick();
+        assert!(g.events.mayor.is_some());
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn us_east_events_and_patents_fire_and_apply() {
@@ -659,8 +729,7 @@ mod tests {
         eprintln!("{names:?}");
         assert_eq!(world.patents.len(), 9);
         let parsons = world.patents.iter().find(|p| p.kind == LOCO_POWER).unwrap();
-        let patched = crate::files::patch(&install).is_some() || crate::files::patched_itself(&install);
-        assert_eq!(parsons.modifier, if patched { 1.15 } else { 0.75 }, "without the patch carried over from the patent before it");
+        assert_eq!(parsons.modifier, 1.15, "more power, also without the patch");
         let mut g = Game::new(world);
         // a patent auction: opening bid with no leader, the human wins it
         g.offer_patent();

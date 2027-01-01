@@ -54,6 +54,8 @@ pub struct Options {
     pub no_clouds: bool,
     /// Whether the compass is on the map (ours).
     pub compass: bool,
+    /// The game's own cars instead of ours, from the next game that is begun or loaded.
+    pub original_cars: bool,
     /// Whether water mirrors what stands by it (EnableReflections, which only the original's
     /// Settings.ini has).
     pub reflections: bool,
@@ -131,6 +133,7 @@ impl Default for Options {
             copy_consists: true,
             no_clouds: false,
             compass: false,
+            original_cars: false,
             reflections: true,
             window: (1280, 900),
             samples: 4,
@@ -540,6 +543,7 @@ const SECTIONS: [Section; 9] = [
             ),
             Row::Check("Water Reflections", "Mirror the shoreline in water with Medium or High shader quality.", |o| &mut o.reflections),
             Row::Check("Show Compass", "Shows the compass on the map.", |o| &mut o.compass),
+            Row::Check("Original Cars", "Uses the original train cars. Load or start a game to see the change.", |o| &mut o.original_cars),
         ],
     ),
     (
@@ -789,8 +793,8 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
                 return list(x, y - LINE, wide);
             }
             match i % 4 {
-                // (ours, under the first column)
-                _ if i == 10 => check(50.0, y + BOX + 20.0 + 3.0 * step, wide),
+                // (ours, one under each column)
+                _ if i > 9 => check(if i == 10 { 50.0 } else { x }, y + BOX + 20.0 + 3.0 * step, wide),
                 0 => check(x, y, wide),
                 n => list(x, y + BOX + 20.0 + (n as f32 - 1.0) * step, wide),
             }
@@ -1438,6 +1442,14 @@ mod tests {
         assert!(!opts.compass);
         opts.compass = true;
         assert!(Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().compass);
+    }
+
+    #[test]
+    fn our_cars_are_shown_until_the_original_ones_are_asked_for() {
+        let mut opts = Options::read(br#"{"compass":true}"#).unwrap();
+        assert!(!opts.original_cars);
+        opts.original_cars = true;
+        assert!(Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().original_cars);
     }
 
     #[test]

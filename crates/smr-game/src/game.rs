@@ -118,8 +118,9 @@ pub struct Game {
     pub terrain_dirty: Option<crate::earthworks::Rect>,
     /// Index into `world.difficulties` (1 = Investor).
     pub difficulty: usize,
-    /// Routing Difficulty of the setup screen: 0 Easy, 1 Medium (default). Easy keeps every
-    /// train in the lenient block mode 0, Medium starts each leg strict (mode 1).
+    /// Routing Difficulty of the setup screen: 0 Easy, 1 Medium (default), 2 Hard. Easy keeps
+    /// every train in the lenient block mode 0, the others start each leg strict (mode 1, 2). After a
+    /// long wait Medium lets a train through, Hard never does.
     pub routing: u8,
     /// Random events, patents and the newspaper.
     pub events: crate::events::Events,
@@ -322,8 +323,19 @@ const SAVE_VERSION: u32 = 2;
 /// them and would open such a save on the wrong map, but it refuses another version.
 const SITES_VERSION: u32 = 3;
 
+/// Of a game on a random map as the original makes them. An older game would build another map
+/// under the tracks of such a save, but it refuses a version it does not know.
+const RANDOM_VERSION: u32 = 4;
+const VERSIONS: std::ops::RangeInclusive<u32> = SAVE_VERSION..=RANDOM_VERSION;
+
 fn save_version(layout: &Layout) -> u32 {
-    if layout.manhattan || layout.regional { SITES_VERSION } else { SAVE_VERSION }
+    if layout.matched && (layout.land || layout.cities) {
+        RANDOM_VERSION
+    } else if layout.manhattan || layout.regional {
+        SITES_VERSION
+    } else {
+        SAVE_VERSION
+    }
 }
 
 /// Auction length in world ticks (30 s) and the minimum left after a bid.
@@ -479,8 +491,9 @@ impl Game {
     }
 
     /// A new game stands still until the human first spends or earns.
+    /// With the Train Table, where money is no matter, it goes on at once.
     pub fn wait_for_player(&mut self) {
-        self.waiting = true;
+        self.waiting = !self.level().train_table;
     }
 
     /// Test mode: unlimited cash for the human.
@@ -654,7 +667,7 @@ impl Game {
         let bytes = std::fs::read(path).unwrap_or_default();
         match serde_json::from_slice::<Head>(&bytes) {
             Err(_) => Some("The file type is incorrect."),
-            Ok(h) if !(SAVE_VERSION..=SITES_VERSION).contains(&h.version) => Some("The file version is invalid."),
+            Ok(h) if !VERSIONS.contains(&h.version) => Some("The file version is invalid."),
             Ok(_) => serde_json::from_slice::<SaveFile>(&bytes).is_err().then_some("File version may be incorrect."),
         }
     }
@@ -662,7 +675,7 @@ impl Game {
     /// Load a game saved by [`Game::save_game`] onto freshly loaded scenario data.
     pub fn load_game(mut world: World, path: &std::path::Path) -> Result<Self> {
         let mut f: SaveFile = serde_json::from_slice(&std::fs::read(path)?)?;
-        ensure!((SAVE_VERSION..=SITES_VERSION).contains(&f.version), "Save version {} is not supported", f.version);
+        ensure!(VERSIONS.contains(&f.version), "Save version {} is not supported", f.version);
         ensure!(f.scenario == world.name, "Save is for {}, not {}", f.scenario, world.name);
         ensure!(f.layout == world.layout, "Save is for another map of {}", world.name);
         ensure!(f.producers.len() == world.cities.len() + f.industries.len(), "Save does not match the map");
@@ -718,6 +731,11 @@ impl Game {
             let same = all.iter().find(|e| e.name == old.name).cloned();
             if let Some(e) = same.or_else(|| newest(&all[..g.world.own_engines])).or_else(|| newest(all)) {
                 t.engine = e;
+            }
+            t.engine.original_cars = g.world.engines.first().is_some_and(|e| e.original_cars);
+            // the save went through a version without heights
+            for b in t.cars.iter_mut().filter_map(|c| c.body.as_mut()).filter(|b| b.height == u8::MAX) {
+                b.height = crate::steel::Family::height_of(&b.style, &t.engine);
             }
         }
         g.calendar = f.calendar;
@@ -1132,14 +1150,32 @@ impl Game {
     /// Cars already on a train keep the style and hookups they had when added.
     pub fn new_car(&self, engine: &Engine, good: usize) -> crate::economy::Car {
         let mut car = engine.new_car(good);
+        use crate::steel::Family;
+        let here = |f: Family| if self.world.europe { f.in_europe() } else { f };
         let style = engine.passenger_style(self.calendar.year);
+        let style = Family::named(style).filter(|f| f.is_first()).map_or(style, |f| here(f).style());
+        let kind = self.world.car_types.iter().find(|c| c.good == good);
+        let takes = |style: &str| kind.is_some_and(|c| c.takes(style));
         if style != engine.car
             && self.standard_coach(good)
+            && takes(style)
             && let Some(body) = &mut car.body
         {
             body.style = style.to_string();
-            if style == crate::steel::STYLE && self.rules.long_passenger_cars {
+            body.height = Family::height(engine);
+            if let Some(family) = Family::named(style).filter(|f| self.rules.long_passenger_cars && takes(f.on_bogies())) {
+                body.style = family.on_bogies().to_string();
                 (body.len, body.back) = (crate::steel::LONG, -crate::steel::LONG * 0.5);
+            }
+        }
+        let hauled = kind.and_then(|c| Family::hauled(engine, &c.kfm, self.calendar.year)).map(here);
+        if let (Some(f), Some(body)) = (hauled.filter(|f| takes(f.style())), &mut car.body) {
+            body.style = f.style().to_string();
+            if f.is_first() {
+                body.height = Family::height_of_goods(engine);
+            }
+            if self.rules.long_passenger_cars {
+                (body.len, body.back) = (crate::steel::LONG_FREIGHT, -crate::steel::LONG_FREIGHT * 0.5);
             }
         }
         car
@@ -1790,6 +1826,8 @@ impl Game {
             }
         }
         t.ran.clear();
+        // (and it waits for the track ahead from the beginning)
+        t.stuck = 0;
         // (as a new train's: past the platforms others stand at when there is such a loop)
         let legs = self.net.whole_loop_past(stops, &taken).or_else(|| self.net.whole_loop(stops))?;
         (t.strict, t.diverted) = (self.routing != 0, true);
@@ -2365,6 +2403,33 @@ impl Game {
         self.players[owner].paint = paint;
     }
 
+    /// Has train `i` cars of ours that take a colour, or will it at its next stop?
+    pub fn paints_cars(&self, i: usize) -> bool {
+        !self.own_paints(i).is_empty()
+    }
+
+    /// The colours these are sold in, each once.
+    pub fn own_paints(&self, i: usize) -> Vec<[u8; 3]> {
+        let t = &self.trains[i];
+        let paint = |c: &crate::economy::Car| {
+            if t.engine.original_cars {
+                return None;
+            }
+            let kind = self.world.car_types.iter().find(|k| k.good == c.good)?;
+            c.body.as_ref().filter(|b| kind.takes(&b.style))?;
+            crate::steel::Size::of(c, None)?.own_paint(&kind.kfm)
+        };
+        let now = t.cars.iter().filter_map(paint);
+        let next = t.plan.iter().flat_map(|p| &p.cars).filter_map(|&g| paint(&self.new_car(&t.engine, g)));
+        let mut all = Vec::new();
+        for c in now.chain(next) {
+            if !all.contains(&c) {
+                all.push(c);
+            }
+        }
+        all
+    }
+
     /// Maintenance due every 40 world ticks for train `i`:
     /// round(round((MaintenanceCost + 500·trunc(age/1000)) · difficulty) · patent modifier).
     pub fn train_upkeep(&self, i: usize) -> i64 {
@@ -2498,6 +2563,8 @@ impl Game {
         for i in self.trains_in_order() {
             if std::mem::take(&mut self.trains[i].leaves) {
                 self.let_go(i);
+                // (turned round it lies over other track, which it has before it looks ahead)
+                self.list_again(&mut lists, i);
             }
             let lead = self.lead(i);
             if self.trains[i].check_arrival(&self.net, lead) {
@@ -2521,10 +2588,7 @@ impl Game {
             } else {
                 self.trains[i].step(&self.net);
             }
-            for l in &mut lists {
-                l.retain(|&j| j != i);
-            }
-            self.occupy(&mut lists, i, |p| self.blocks[p]);
+            self.list_again(&mut lists, i);
         }
     }
 
@@ -2803,6 +2867,14 @@ impl Game {
         lists
     }
 
+    /// Train `i` where it is now instead of where it was.
+    fn list_again(&self, lists: &mut [Vec<usize>], i: usize) {
+        for l in &mut *lists {
+            l.retain(|&j| j != i);
+        }
+        self.occupy(lists, i, |p| self.blocks[p]);
+    }
+
     fn occupy(&self, lists: &mut [Vec<usize>], i: usize, block: impl Fn(usize) -> usize) {
         let t = &self.trains[i];
         if t.unlisted {
@@ -2828,7 +2900,7 @@ impl Game {
         let t = &self.trains[i];
         let may_reroute = t.reroute_in == 0 && !crate::ways::smart();
         // strict looks from the engine's origin, lenient from its front
-        let at = t.route_index(if t.strict { (t.dist - t.engine.front).max(0.0) } else { t.dist });
+        let at = if t.strict { t.engine_index() } else { t.route_index(t.dist) };
         let mut clear = free(t.route()[at].0);
         // (the way goes on past the platform, but that track is not asked for)
         let ahead = |t: &Train, at: usize| t.route().iter().take(t.way_end(&self.net) + 1).skip(at + 1).all(|r| free(r.0));
@@ -2838,7 +2910,7 @@ impl Game {
             if may_reroute && let Some(changed) = t.try_reroute(&self.net, at, free) {
                 t.reroute_in = t.priority as u32 * 10 + 1;
                 if changed {
-                    let at = t.route_index(if t.strict { (t.dist - t.engine.front).max(0.0) } else { t.dist });
+                    let at = if t.strict { t.engine_index() } else { t.route_index(t.dist) };
                     clear = free(t.route()[at].0) && ahead(t, at);
                 }
             }
@@ -2871,9 +2943,11 @@ impl Game {
     }
 
     /// Immobility counter (per world tick): after 151 ticks at the block
-    /// limit a train turns lenient; if it already was, the player is told once and it counts on.
+    /// limit a train turns lenient, unless on Hard; if it does not, the player is told once and it
+    /// counts on.
     fn stuck_tick(&mut self) {
         let slot = self.calendar.slot();
+        let gives_in = self.routing < 2;
         let mut through = vec![0usize; self.net.stations.len()];
         for t in &self.trains {
             let mut seen = Vec::new();
@@ -2904,8 +2978,10 @@ impl Game {
             if t.stuck < 6 * crate::train::STUCK_TICKS && t.strict && t.table.hope && crate::ways::smart() {
                 continue;
             }
-            if t.stuck >= crate::train::STUCK_TICKS && (t.strict || t.stuck == crate::train::STUCK_TICKS) {
-                if t.strict {
+            // on Hard it stays strict, and the player is told
+            let told = !gives_in && t.stuck == 6 * crate::train::STUCK_TICKS;
+            if t.stuck >= crate::train::STUCK_TICKS && (t.strict && gives_in || t.stuck == crate::train::STUCK_TICKS || told) {
+                if t.strict && gives_in {
                     t.stuck = 0;
                     t.strict = false;
                 } else {
@@ -3179,8 +3255,14 @@ impl Game {
         self.industry_cost(p.holder.unwrap_or(self.actor), value)
     }
 
+    /// What an auction of industry `i` opens at. One long left alone may be worth less than nothing; it
+    /// is given away then (the original paid whoever took it, and nobody could outbid them).
+    pub fn asking_price(&self, i: usize) -> i64 {
+        self.industry_value(i).max(0)
+    }
+
     /// Put industry `i` up for auction (INDUSTRYAUCTION): the opening
-    /// price is reserved from cash at once. For one run down it is below zero: cash goes up.
+    /// price is reserved from cash at once.
     pub fn start_auction(&mut self, i: usize) -> Result<i64> {
         let p = self.world.cities.len() + i;
         ensure!(i < self.world.industries.len(), "No such industry");
@@ -3188,7 +3270,7 @@ impl Game {
         ensure!(self.producers[p].holder.is_none(), "{} is already owned", self.producers[p].name);
         let busy = self.auction.iter().chain(&self.auction_queue).any(|a| a.patent.is_none() && a.industry == i);
         ensure!(!busy, "{} is already up for auction", self.producers[p].name);
-        let price = self.industry_value(i);
+        let price = self.asking_price(i);
         ensure!(self.players[self.actor].cash >= price, "Not enough cash ({} needed)", money(price));
         self.players[self.actor].cash -= price;
         self.auction_queue.push(Auction {
@@ -3219,8 +3301,7 @@ impl Game {
         let least = if self.world.name == "Tutorial" { AUCTION_EXTEND / 2 } else { AUCTION_EXTEND };
         let Some(a) = self.auction.as_mut() else { anyhow::bail!("No auction running") };
         let bid = if a.led || step > 10_000 { a.bid + step } else { a.bid };
-        // compared without a sign: from below zero no bid goes to zero or past it
-        ensure!(bid as u32 > a.bid as u32 || (!a.led && bid == a.bid), "Bid must raise the price");
+        ensure!(bid > a.bid || (!a.led && bid == a.bid), "Bid must raise the price");
         let own = if a.led && a.leader == me { a.bid } else { 0 };
         ensure!(self.players[me].cash + own >= bid, "Not enough cash");
         if a.led {
@@ -3504,7 +3585,7 @@ pub(crate) mod tests {
         assert_eq!(buy(&mut g), 0);
         let old = buy(&mut g);
         let was = g.trains[old].look();
-        let look = Look { color: [1, 2, 3], skin: 1, logo: 7 };
+        let look = Look { color: [1, 2, 3], skin: 1, logo: 7, cars: None };
         g.paint_train(0, look, [true, false]);
         assert_eq!(g.trains[0].look(), look);
         assert_eq!(g.trains[old].look(), Look { logo: 7, ..was }, "only the logo was for all");
@@ -3819,6 +3900,38 @@ pub(crate) mod tests {
         assert_eq!((t.dist, t.limit), (net.stop_on_way(0, 0), net.stop_on_way(0, 0)));
     }
 
+    /// A train unloaded at the end of its loop, whose way on is taken by another that never leaves.
+    fn held_up(install: &std::path::Path, routing: u8) -> Game {
+        let mut g = Game::new(World::load_us_east(install).unwrap());
+        g.routing = routing;
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let pass = g.world.goods.iter().position(|x| x.name == "Passengers").unwrap();
+        g.buy_train(0, 1, &[pass]).unwrap();
+        steps_until(&mut g, |t| t.arrivals == 2);
+        // the next block begins 40 behind it, where it will go, and another train stands in there
+        let (t, long) = (&g.trains[0], |p: usize| g.net.pieces[p].curve.length);
+        let mut at = t.dist - t.length() - 40.0;
+        let &(p, fwd) = t
+            .route()
+            .iter()
+            .find(|r| {
+                at -= long(r.0);
+                at < 0.0
+            })
+            .unwrap();
+        let s = if fwd { long(p) + at } else { -at };
+        g.place_signal(p, s).unwrap();
+        g.buy_train(0, 1, &[]).unwrap();
+        let (ahead, other) = (g.trains[0].length() + 240.0, &mut g.trains[1]);
+        (other.dist, other.serving, other.state) = (other.dist + ahead, None, TrainState::Stopped(u32::MAX));
+        other.unlisted = false;
+        steps_until(&mut g, |t| t.begun && t.state == TrainState::Running);
+        let t = &g.trains[0];
+        assert!(t.cars.iter().all(|c| c.amount == 0.0) && t.dist >= t.block_limit && !t.under_way(), "unloaded, waits: {t:?}");
+        g
+    }
+
     /// Steps until `done` says so of the first train.
     fn steps_until(g: &mut Game, done: impl Fn(&Train) -> bool) -> usize {
         for steps in 0..20_000 {
@@ -4103,6 +4216,75 @@ pub(crate) mod tests {
         assert!(crate::health::check(&g).is_empty());
     }
 
+    /// A train sent another way starts to count its wait for the track ahead anew; other cars alone do not.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_new_route_counts_the_wait_from_the_beginning() {
+        let (mut g, far) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        g.trains[0].stuck = 100;
+        let full = StopPlan { cars: Vec::new(), wait_full: true };
+        g.set_route(0, &[0, 1], &[StopPlan::default(), full]).unwrap();
+        assert_eq!(g.trains[0].stuck, 100);
+        g.set_route(0, &[far, 1], &vec![StopPlan::default(); 2]).unwrap();
+        assert_eq!(g.trains[0].stuck, 0);
+    }
+
+    /// A train that turns round at a stop is in the blocks it then lies over before it looks ahead.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_that_leaves_is_listed_where_it_then_stands() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        while !g.trains[0].leaves || g.trains[0].unlisted {
+            g.step();
+        }
+        let mut lists = g.block_lists();
+        lists.iter_mut().for_each(|l| l.insert(0, 0));
+        g.let_go(0);
+        g.list_again(&mut lists, 0);
+        assert_eq!(lists, g.block_lists());
+    }
+
+    /// A train whose engine stands exactly where two pieces meet belongs to the one ahead: the platform behind it,
+    /// where another train still has its last car, does not hold it.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn an_engine_where_two_pieces_meet_is_on_the_one_ahead() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        let p = g.net.stations[1].piece;
+        g.split_track(p, g.net.pieces[p].curve.length * 0.5).unwrap();
+        let ends: Vec<f32> = g.trains[0].pieces_between(0.0, f32::MAX).skip(1).map(|x| x.1).collect();
+        assert!(!ends.is_empty());
+        let t = &mut g.trains[0];
+        for k in 0..ends.len() {
+            for off in [-0.001, 0.0, 0.001] {
+                t.dist = ends[k] + t.engine.front + off;
+                assert_eq!(t.engine_index(), k + 1);
+            }
+            assert_eq!(t.route_index(ends[k]), k + 1);
+        }
+    }
+
+    /// Track that is cut in two measures a hair more or less than before: a waiting train goes on counting.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_cut_of_the_track_does_not_end_a_wait() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        let t = &mut g.trains[0];
+        (t.stuck, t.block_limit) = (50, t.dist);
+        let (p, dist) = (t.route()[t.route_index(t.dist)].0, t.dist);
+        g.split_track(p, g.net.pieces[p].curve.length * 0.37).unwrap();
+        g.stuck_tick();
+        assert_eq!(g.trains[0].stuck, 51);
+        assert!((g.trains[0].dist - dist).abs() < 5.0);
+    }
+
     /// Sent back to the platform it is just leaving a train runs the way that was laid, and never twice over
     /// the same piece.
     #[test]
@@ -4155,35 +4337,26 @@ pub(crate) mod tests {
         if !install.exists() {
             return;
         }
-        let mut g = Game::new(World::load_us_east(&install).unwrap());
-        g.players[0].cash = 10_000_000;
-        g.demo("Wilmington", "Dover").unwrap();
-        let pass = g.world.goods.iter().position(|x| x.name == "Passengers").unwrap();
-        g.buy_train(0, 1, &[pass]).unwrap();
-        steps_until(&mut g, |t| t.arrivals == 2);
-        // the next block begins 40 behind it, where it will go, and another train stands in there
-        let (t, long) = (&g.trains[0], |p: usize| g.net.pieces[p].curve.length);
-        let mut at = t.dist - t.length() - 40.0;
-        let &(p, fwd) = t
-            .route()
-            .iter()
-            .find(|r| {
-                at -= long(r.0);
-                at < 0.0
-            })
-            .unwrap();
-        let s = if fwd { long(p) + at } else { -at };
-        g.place_signal(p, s).unwrap();
-        g.buy_train(0, 1, &[]).unwrap();
-        let (ahead, other) = (g.trains[0].length() + 240.0, &mut g.trains[1]);
-        (other.dist, other.serving, other.state) = (other.dist + ahead, None, TrainState::Stopped(u32::MAX));
-        other.unlisted = false;
-        steps_until(&mut g, |t| t.begun && t.state == TrainState::Running);
-        let t = &g.trains[0];
-        assert!(t.cars.iter().all(|c| c.amount == 0.0) && t.dist >= t.block_limit && !t.under_way(), "unloaded, waits: {t:?}");
+        let mut g = held_up(&install, 1);
         let waits = steps_until(&mut g, |t| t.serving.is_some());
         assert!((150..160).contains(&waits) && !g.trains[0].strict, "{waits}: {:?}", g.trains[0]);
         assert_eq!(g.trains[0].arrivals, 2, "no second arrival");
+    }
+
+    /// On Hard no train passes through another, however long it waits; the player is told.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn on_hard_no_train_gets_through() {
+        let mut g = held_up(&install_dir(), 2);
+        let news = g.news.len();
+        (0..400).for_each(|_| g.step());
+        assert!(g.trains[0].strict && g.trains[0].serving.is_none(), "{:?}", g.trains[0]);
+        assert_eq!(g.news[news..].iter().filter(|n| n.starts_with("This train has been immobile")).count(), 1);
+        let save = std::env::temp_dir().join(format!("smr-hard-{}.json", std::process::id()));
+        g.save_game(&save).unwrap();
+        let h = Game::load_game(World::load_us_east(&install_dir()).unwrap(), &save);
+        std::fs::remove_file(&save).unwrap();
+        assert_eq!(h.unwrap().routing, 2);
     }
 
     /// Track taken away behind a train leaves its way alone (since 1.1), here the longer branch.
@@ -5827,7 +6000,7 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "needs the original game"]
-    fn who_auctions_an_industry_run_down_is_paid() {
+    fn an_industry_run_down_costs_nothing_and_can_be_outbid() {
         let install = install_dir();
         if !install.exists() {
             return;
@@ -5838,16 +6011,18 @@ pub(crate) mod tests {
         let i = (0..g.world.industries.len()).find(|&i| g.producers[n + i].in_city).unwrap();
         g.producers[n + i].growth = -1000.0;
         let cash = g.players[0].cash;
-        let price = g.start_auction(i).unwrap();
-        assert!(price < -10_000);
-        assert_eq!(g.players[0].cash, cash - price);
+        assert!(g.industry_value(i) < -10_000);
+        assert_eq!(g.start_auction(i).unwrap(), 0);
+        assert_eq!(g.players[0].cash, cash);
         while g.auction.is_none() {
             g.step();
         }
         g.actor = 1;
-        while g.raise_bid(10_000).is_ok() {}
-        assert!((-10_000..0).contains(&g.auction.as_ref().unwrap().bid));
-        assert_eq!(g.players[0].cash, cash);
+        let theirs = g.players[1].cash;
+        g.raise_bid(10_000).unwrap();
+        let a = g.auction.as_ref().unwrap();
+        assert_eq!((a.bid, a.leader), (10_000, 1));
+        assert_eq!((g.players[0].cash, g.players[1].cash), (cash, theirs - 10_000));
     }
 
     /// Track longer than a third of the map is laid in pieces that go on from each other.
@@ -7127,6 +7302,11 @@ pub(crate) mod tests {
             g.step();
         }
         assert_eq!(g.players[0].cash, TABLE_CASH);
+        // and no waiting
+        g.wait_for_player();
+        let then = date(&g);
+        g.step();
+        assert!(date(&g) != then);
     }
 
     #[test]
@@ -7473,6 +7653,7 @@ pub(crate) mod tests {
         assert_eq!(uk.engines_for_sale().len(), uk.world.engines.len(), "Train Table unlocks all engines");
         let all = 40 + usize::from(crate::locate::mac_version(&install));
         assert_eq!((uk.world.own_engines, uk.world.engines.len()), (12, all), "the map's own and all the game has");
+        assert!(uk.world.europe, "whatever else the game has");
         uk.calendar.year = 1906;
         uk.new_engines();
         assert!(uk.news.is_empty(), "nothing is new with the Train Table");
@@ -7547,6 +7728,11 @@ pub(crate) mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert!(short.is_empty(), "couplings: {short:?}");
+        // the Super Chiefs and the GP7 pull our steel cars, the BNSF engines keep their own
+        let steel = |e: &&crate::world::Engine| crate::steel::Family::behind(e, 1950) == Some(crate::steel::Family::Silver);
+        let steel: Vec<&str> = g.world.engines[plain.engines.len()..].iter().filter(steel).map(|e| e.kfm.as_str()).collect();
+        assert_eq!(steel.len(), 6, "{steel:?}");
+        assert!(steel.iter().all(|kfm| kfm.contains("superchief") || *kfm == "EMD_GP7.kfm"), "{steel:?}");
         let assets = crate::assets::Assets::open(&install).unwrap();
         for e in &g.world.engines {
             let acts = crate::actors::Body::load(&assets, &e.kfm, &crate::gait::EVENTS).unwrap().acts;

@@ -44,6 +44,7 @@ pub struct Rules {
     pub curves: f32,
     pub loading: f32,
     pub ageing: f32,
+    /// Longer cars of ours, for freight too. The name is the one in saves.
     pub long_passenger_cars: bool,
     /// Trains go by the original's rules.
     pub old_ways: u8,
@@ -241,11 +242,7 @@ pub const PAGES: [(&str, &[Row]); 4] = [
             row("Hills", "How much hills slow trains down.", Kind::One(&EFFECT, |r| &mut r.hills)),
             row("Curves", "How much curves slow trains down.", Kind::One(&EFFECT, |r| &mut r.curves)),
             row("Loading Time", "How long it takes to load and unload cars.", Kind::One(&EFFECT, |r| &mut r.loading)),
-            row(
-                "Long passenger cars",
-                "Use longer steel passenger and mail cars on new trains, when adding cars or changing engines.",
-                Kind::Check(|r| &mut r.long_passenger_cars),
-            ),
+            row(LONGER_CARS, "Use longer cars on new trains and when adding cars.", Kind::Check(|r| &mut r.long_passenger_cars)),
             row(
                 "Engine Wear",
                 "How fast engines wear out. Old engines are slower and cost more to maintain.",
@@ -295,6 +292,8 @@ pub const PAGES: [(&str, &[Row]); 4] = [
     ),
 ];
 
+/// The rule that needs cars of ours.
+pub const LONGER_CARS: &str = "Longer cars";
 /// As the original has it, where that is a choice.
 const ORIGINAL: &str = "Classic";
 

@@ -1,6 +1,6 @@
 //! New game screen: scenario (with its map thumbnail), difficulty and rivals.
 
-use crate::{focus, is_mouse_button_pressed, mouse_position, popmenu};
+use crate::{enter_pressed, focus, is_key_pressed, is_mouse_button_pressed, mouse_position, popmenu};
 use macroquad::prelude::*;
 
 use crate::droplist::{self, DropList};
@@ -19,7 +19,7 @@ pub struct Setup {
     /// A folder of the game's scenarios, or a player's map (`maps::PREFIX`).
     pub folder: String,
     pub difficulty: usize,
-    /// Routing Difficulty Level: 0 Easy, 1 Medium.
+    /// Routing Difficulty Level: 0 Easy, 1 Medium, 2 Hard.
     pub routing: u8,
     pub rivals: usize,
     /// The exact layout shown in Scenario Setup, including the generation seed.
@@ -133,7 +133,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
     let mut place = list[pick].place.clone();
     let mut levels = world::load_difficulties(&place);
     let mut chosen = opts.last_difficulty;
-    let mut routing = opts.last_routing.min(1);
+    let mut routing = opts.last_routing.min(2);
     let mut rivals = opts.last_ai.min(smr_game::players::MAX_RIVALS);
     let mut size = (opts.last_size as usize).min(2);
     let mut enhanced_sites = opts.last_enhanced_sites;
@@ -272,7 +272,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
         }
         let start_years: Vec<String> = e.eras.iter().map(|x| x.begin.1.to_string()).collect();
         let end_years: Vec<String> = e.eras.iter().map(|x| x.end.1.to_string()).collect();
-        let routes = vec!["Easy".to_string(), "Medium".to_string()];
+        let routes = ["Easy", "Medium", "Hard"].map(String::from).to_vec();
         let ais: Vec<String> = (0..=smr_game::players::MAX_RIVALS).map(|i| i.to_string()).collect();
         let sizes: Vec<String> =
             ["Original", "Large (1.5x)", "Huge (2x)"].into_iter().take(if own { 1 } else { 3 }).map(String::from).collect();
@@ -414,7 +414,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
                 (first, last, rolled) = (0, list[pick].eras.len().saturating_sub(1), [0; 2]);
             }
             let cancelled = clicked(cancel) || is_key_pressed(KeyCode::Escape);
-            if cancelled || clicked(ok) || is_key_pressed(KeyCode::Enter) {
+            if cancelled || clicked(ok) || enter_pressed() {
                 (opts.last_start, opts.last_end) = (first, last);
                 opts.last_rules = rules.clone();
             }
@@ -439,7 +439,9 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
                 continue;
             }
             if clicked(change) || rules_shot && frame == 5 {
-                if let Some(new) = crate::rulesui::choose(tex, &place, opts.metric, &levels, (difficulty, &rules), None).await {
+                if let Some(new) =
+                    crate::rulesui::choose(tex, &place, (opts.metric, opts.original_cars), &levels, (difficulty, &rules), None).await
+                {
                     (chosen, rules) = new;
                 }
                 rules_name = crate::rulesui::name_of(&rules);
@@ -447,7 +449,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
                 next_frame().await;
                 continue;
             }
-            if clicked(ok) || is_key_pressed(KeyCode::Enter) {
+            if clicked(ok) || enter_pressed() {
                 // as chosen up to now, in this very frame too
                 let e = &list[pick];
                 let layout = layout_of(seed, &e.folder, size, random, enhanced_sites);
