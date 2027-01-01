@@ -1,4 +1,6 @@
-# railroads-re, modified version
+# railroads-re by [gluchy1](https://github.com/gluchy1/railroads-remake)
+
+Modified version
 
 ## Credits
 
