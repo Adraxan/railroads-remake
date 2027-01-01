@@ -1245,7 +1245,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut beds = headlights::Beds::default();
     let mut streets: Option<Option<streets::Streets>> = None;
     // the ground of the houses of each town, what it is for and a number that is new each time
-    let mut town_plots: (Option<u32>, Vec<Vec<smr_game::paving::Plot>>, u64) = (None, Vec::new(), 0);
+    let mut town_plots: (Option<u64>, Vec<Vec<smr_game::paving::Plot>>, u64) = (None, Vec::new(), 0);
     let mut smoke = chimneys::Smoke::default();
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
@@ -1610,7 +1610,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     }
     // the minimap's picture, what it shows and when it was drawn
     let mut small_map: Option<(u64, f64, smr_game::passes::Mosaic)> = None;
-    let mut shade_of_plan = (0.0f64, 0u32, 0usize);
+    let mut shade_of_plan = (0.0f64, 0u64, 0usize);
     let mut selected: Option<usize> = args.iter().position(|a| a == "--station").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
     let mut news_seen = news_old;
     // the city or industry being looked at (a producer)
@@ -3648,8 +3648,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             meshes.push(oriented_box(mid + side * 95.0 + Vec3::Z * 38.0, h, 118.0, 62.0, 6.0, Color::from_rgba(70, 60, 55, 255)));
         }
         if let Some(m) = models.as_mut() {
-            let houses = opts.grand.then_some(&town_plots.1[..]);
-            m.stands.update(&mut m.cache, &m.assets, &mut game, &stand, houses, &mut m.fx, matrix, lived);
+            let town = opts.grand.then(|| {
+                let works =
+                    game.world.industries.iter().map(|i| smr_game::avenues::ground_of(i.at(), game.world.industry_types[i.ty].half_diag));
+                let marks =
+                    m.monuments.iter().zip(&town_plots.1).flat_map(|(which, all)| which.iter().filter_map(|&k| all.get(k).copied()));
+                smr_game::stands::Town { houses: &town_plots.1, fixed: works.chain(marks).collect() }
+            });
+            m.stands.update(&mut m.cache, &m.assets, &mut game, &stand, town, &mut m.fx, matrix, lived);
             // the trees of the towns, which keep off the stations
             if !(opts.grand && trees > 0) {
                 if m.avenues.1.is_some() {
@@ -4615,8 +4621,8 @@ struct Models {
     ghost: Vec<PieceModels>,
     ghost_key: u64,
     bare: bool,
-    /// City buildings, and the state of the cities they show (`Towns::version`).
-    buildings: Option<(u32, Option<smr_game::render_model::Instanced>)>,
+    /// City buildings, and the state of the cities and stations they show.
+    buildings: Option<(u64, Option<smr_game::render_model::Instanced>)>,
     /// The cities show their rank.
     grand: bool,
     /// Each city's houses, for the mouse, and the models of all.
@@ -5397,9 +5403,17 @@ impl Models {
             h.finish()
         };
         let Some(towns) = &game.towns else { return };
-        if self.buildings.as_ref().is_some_and(|b| b.0 == towns.version) {
+        // (houses that stations stand on which went aside are not to be seen)
+        let cleared = self.stands.cleared();
+        let key = {
+            let mut k = std::hash::DefaultHasher::new();
+            (towns.version, cleared.iter().flatten().map(|p| p.to_array().map(f32::to_bits)).collect::<Vec<_>>()).hash(&mut k);
+            k.finish()
+        };
+        if self.buildings.as_ref().is_some_and(|b| b.0 == key) {
             return;
         }
+        let mut gone = std::collections::HashSet::new();
         self.houses.clear();
         self.houses.resize_with(game.world.cities.len(), Vec::new);
         self.monuments.clear();
@@ -5415,6 +5429,11 @@ impl Models {
                 let root = Mat4::from_translation(vec3(p[0], p[1], z))
                     * Mat4::from_rotation_z(yaw)
                     * Mat4::from_scale(vec3(wide, wide, tall) * scale);
+                let plot = solid.plot(root);
+                if cleared.iter().any(|c| !smr_game::stands::apart(c, &plot)) {
+                    gone.insert(p.map(f32::to_bits));
+                    continue;
+                }
                 if self.house_windows.get(nif) == Some(&false) {
                     self.monuments[city].push(self.houses[city].len());
                 }
@@ -5427,7 +5446,11 @@ impl Models {
                 monuments.clear();
             }
         }
-        let groups = towns.groups(&game.world, self.grand);
+        let mut groups = towns.groups(&game.world, self.grand);
+        for g in &mut groups {
+            g.instances.retain(|i| !gone.contains(&[i.rows[0][3], i.rows[1][3]].map(f32::to_bits)));
+        }
+        groups.retain(|g| !g.instances.is_empty());
         self.city_half = towns.halves();
         let around = |all: &Vec<(Rc<Solid>, Mat4)>| {
             let all = all.iter().map(|(s, at)| s.boxed(*at)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
@@ -5435,7 +5458,7 @@ impl Models {
         };
         self.city_reach = self.houses.iter().map(around).collect();
         self.buildings = None; // free the old buffers first
-        self.buildings = Some((towns.version, self.cache.instanced(&self.assets, &groups)));
+        self.buildings = Some((key, self.cache.instanced(&self.assets, &groups)));
     }
 
     /// The first city one of whose houses is on the ray from `o` along `d`, and
