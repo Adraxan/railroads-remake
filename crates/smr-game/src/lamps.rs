@@ -60,8 +60,8 @@ const ENGINES: &[(&str, &[Glass])] = &[
 
 /// The lamps of the engine with this model. One we do not know stays dark.
 pub fn of_engine(kfm: &str) -> &'static [Glass] {
-    let name = crate::assets::stem(kfm).rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
-    ENGINES.iter().find(|e| e.0 == name).map_or(&[], |e| e.1)
+    let name = crate::assets::stem(kfm).rsplit(['/', '\\']).next().unwrap_or_default();
+    ENGINES.iter().find(|e| e.0.eq_ignore_ascii_case(name)).map_or(&[], |e| e.1)
 }
 
 /// What is lit at some place.
@@ -176,7 +176,7 @@ void main() {
         // `uv` in radii of the glass, the picture is `kind.y` of them wide
         float r = length(uv);
         float edge = max(1.0 - r / kind.y, 0.0);
-        float glass = smoothstep(1.15, 0.75, r);
+        float glass = 1.0 - smoothstep(0.75, 1.15, r);
         float glare = edge * edge * (0.8 / (1.0 + 0.4 * r * r) + 0.09);
         // the lashes of the eye
         vec2 a = abs(uv);
@@ -235,6 +235,13 @@ fn on_land(over: f32) -> f32 {
 fn colours(electric: f32) -> [Vec3; 2] {
     let between = |oil: Vec3, electric_light: Vec3| oil.lerp(electric_light, electric);
     [between(vec3(1.0, 0.50, 0.17), vec3(1.0, 0.72, 0.40)), between(vec3(1.0, 0.64, 0.28), vec3(1.0, 0.93, 0.76))]
+}
+
+impl Drop for Lamps {
+    fn drop(&mut self) {
+        // its number may soon be that of another picture
+        crate::light::set_pools(0);
+    }
 }
 
 impl Lamps {

@@ -483,7 +483,9 @@ void main() {
         vec3 own = mix(bed, air * (1.0 - part), k) + min(sky.a, 15.0 * depth) * vec3(0.992, 0.814, 0.46);
         vec3 dark = moonlit(landscape(sqrt(clamp(own * s, 0.0, 1.0)), wpos.xy));
         vec3 c = dark * dark + k * part * lin(by.rgb) * s;
-        if (night.y > 0.0) c += streaks(p.xy / p.w * 0.5 + 0.5, n.xy, sqrt(depth)) * (0.35 + 1.3 * f);
+        // (as long as the sun shines on them, walls are as bright as lamps)
+        float lamps = night.y > 0.0 ? smoothstep(0.35, 0.95, night.x) : 0.0;
+        if (lamps > 0.0) c += streaks(p.xy / p.w * 0.5 + 0.5, n.xy, sqrt(depth)) * (0.35 + 1.3 * f) * lamps;
         frag = vec4(sqrt(clamp(c, 0.0, 1.0)), 1.0);
         return;
     }
@@ -578,6 +580,8 @@ struct Ground {
     tint: u32,
     /// Stands in for the shadows where there are none.
     unshaded: Texture2D,
+    /// What is mirrored in the water while it mirrors nothing: no light at all.
+    unseen: Texture2D,
 }
 
 /// In the order of the layout in `Ground::new`.
@@ -631,7 +635,13 @@ impl Ground {
             slots: 0.0,
             night: Night::default(),
         };
-        Ok(Self { line, uniforms, tint: picture(tint), unshaded: Texture2D::from_rgba8(1, 1, &[255, 255, 255, 0]) })
+        Ok(Self {
+            line,
+            uniforms,
+            tint: picture(tint),
+            unshaded: Texture2D::from_rgba8(1, 1, &[255, 255, 255, 0]),
+            unseen: Texture2D::from_rgba8(1, 1, &[0; 4]),
+        })
     }
 }
 
@@ -1183,8 +1193,9 @@ impl Terrain3d {
             ..w.uniforms
         };
         let or_none = |t: &Option<Texture2D>| picture(t.as_ref().unwrap_or(&self.ground.unshaded));
+        let mirror = picture(w.mirror.as_ref().unwrap_or(&self.ground.unseen));
         let [n0, n1, sky, simple] = [frame(0), frame(1), &w.sky, &w.plain].map(picture);
-        let images = [n0, n1, sky, simple, self.shade(), or_none(&w.clouds), or_none(&w.mirror), or_none(&w.bed), crate::light::pools()];
+        let images = [n0, n1, sky, simple, self.shade(), or_none(&w.clouds), mirror, or_none(&w.bed), crate::light::pools()];
         direct::draw(|pen| {
             pen.line(&w.line);
             pen.numbers(&uniforms);

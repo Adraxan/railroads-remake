@@ -52,7 +52,7 @@ pub fn pools() -> u32 {
     POOLS.get()
 }
 
-/// The picture lives as long as it is drawn with.
+/// `picture` has to live until this is called again; 0: there is none.
 pub fn set_pools(picture: u32) {
     POOLS.set(picture);
 }

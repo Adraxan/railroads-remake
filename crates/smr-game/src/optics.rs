@@ -10,12 +10,14 @@ pub struct Lens {
     shader: Option<Paint>,
     previous: Option<(Mat4, (u32, u32))>,
     failed: bool,
-    glare: Option<Glare>,
+    /// Some(None): this card cannot.
+    glare: Option<Option<Glare>>,
 }
 
 /// The glare of bright lamps in the dark: what is brighter than all that the moon shines on, each
 /// picture half as wide as the one before, and back up over one another.
 struct Glare {
+    /// Made for the size of the window, when they are needed.
     levels: Vec<RenderTarget>,
     /// The bright parts alone, and half or twice as wide.
     down: Paint,
@@ -58,7 +60,7 @@ void main() {
 "#;
 
 impl Glare {
-    fn new(w: u32, h: u32) -> anyhow::Result<Self> {
+    fn new() -> anyhow::Result<Self> {
         use mq::{BlendFactor, BlendState, Equation};
         let paint = |fragment, number: &str, blend| {
             let pipeline_params = PipelineParams { color_blend: blend, alpha_blend: blend, ..Default::default() };
@@ -68,20 +70,21 @@ impl Glare {
                 MaterialParams { pipeline_params, uniforms: vec![UniformDesc::new(number, UniformType::Float1)], ..Default::default() },
             )
         };
-        let level = |k: u32| {
-            let t = render_target((w >> k).max(1), (h >> k).max(1));
-            t.texture.set_filter(FilterMode::Linear);
-            t
-        };
         Ok(Self {
-            levels: (1..=6).map(level).collect(),
+            levels: Vec::new(),
             down: paint(GLARE_DOWN, "least", None)?,
             up: paint(GLARE_UP, "much", Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)))?,
         })
     }
 
-    /// Put the glare of `scene` over what is on the screen.
-    fn draw(&self, scene: &Texture2D, much: f32) {
+    /// Put the glare of `scene` over what is on the screen, as dark as it is. By day a wall is as
+    /// bright as a lamp, and neither dazzles.
+    fn draw(&mut self, scene: &Texture2D, dark: f32, much: f32) {
+        if self.levels.is_empty() {
+            let side = |v: f32, k: u32| (v as u32 >> k).max(1);
+            self.levels = (1..=6).map(|k| render_target(side(scene.width(), k), side(scene.height(), k))).collect();
+            self.levels.iter().for_each(|t| t.texture.set_filter(FilterMode::Linear));
+        }
         let whole = |picture: &Texture2D, size: Vec2| {
             draw_texture_ex(picture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
         };
@@ -91,7 +94,7 @@ impl Glare {
             whole(from, size);
         };
         gl_use_material(&self.down);
-        self.down.set_uniform("least", 0.56f32);
+        self.down.set_uniform("least", 1.0 - 0.44 * dark);
         let mut from = scene;
         for to in &self.levels {
             onto(to, from);
@@ -189,13 +192,20 @@ fn resolve(scene: &RenderTarget, w: i32, h: i32, depth: bool) -> bool {
 }
 
 impl Lens {
+    /// Give back its pictures; the shaders stay.
+    fn forget_glare(&mut self) {
+        if let Some(Some(g)) = &mut self.glare {
+            g.levels.clear();
+        }
+    }
+
     // Motion-only frames can skip target allocation, so track the viewport independently.
     fn previous_matrix(&mut self, matrix: Mat4, pixels: (u32, u32)) -> Mat4 {
         match self.previous.replace((matrix, pixels)) {
             Some((last, size)) if size == pixels => last,
             _ => {
                 self.scene = None;
-                self.glare = None;
+                self.forget_glare();
                 matrix
             }
         }
@@ -204,11 +214,11 @@ impl Lens {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], night: Night, clouds: &Texture2D, time: f32, dt: f32) {
         let (w, h) = screen::pixels();
-        // (without the lens the lamps burn as well, they only do not dazzle)
+        // the glare of lamps needs the picture too, whether the lens is on or not
         let glare = night.windows > 0.0;
         if !(enabled(o) || glare) || self.failed || w == 0 || h == 0 {
             self.scene = None;
-            self.glare = None;
+            self.forget_glare();
             self.previous = None;
             return;
         }
@@ -267,14 +277,13 @@ impl Lens {
             gl_use_default_material();
         }
         if !glare {
-            self.glare = None;
+            self.forget_glare();
             return;
         }
-        if self.glare.is_none() {
-            self.glare = Glare::new(w, h).map_err(|e| eprintln!("Glare: {e:#}")).ok();
-        }
-        if let Some(g) = &self.glare {
-            g.draw(&scene.texture, 0.42 * (night.windows * 4.0).min(1.0));
+        // (one that failed once would fail every frame)
+        let made = self.glare.get_or_insert_with(|| Glare::new().map_err(|e| eprintln!("Glare: {e:#}")).ok());
+        if let Some(g) = made {
+            g.draw(&scene.texture, night.dark, 0.42 * (night.windows * 4.0).min(1.0) * night.dark);
         }
     }
 }

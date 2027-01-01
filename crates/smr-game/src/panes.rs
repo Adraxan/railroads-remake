@@ -55,7 +55,10 @@ pub fn known(picture: &str) -> bool {
 pub fn picture(assets: &Assets, picture: &str, mask: &str) -> Option<Rgba> {
     let glass = glass(picture).filter(|_| assets.is_stock(picture) && assets.is_stock(mask))?;
     let read = |name: &str| dds::decode(&assets.read(name).ok()?).ok();
-    let (own, mask) = (read(picture)?, read(mask)?);
+    // (some of them need no mask)
+    let masked = glass.of.iter().any(|o| matches!(o.0, By::Mask(..) | By::Hole(_)));
+    let none = || (!masked).then(|| Rgba { width: 1, height: 1, pixels: vec![0; 4] });
+    let (own, mask) = (read(picture)?, read(mask).or_else(none)?);
     Some(paint(glass.of, &own, &mask))
 }
 
@@ -276,15 +279,13 @@ mod tests {
     fn every_picture_of_the_table_has_windows_and_walls() {
         let a = Assets::open(&crate::world::install_dir()).unwrap();
         for g in GLASS {
-            let own = dds::decode(&a.read(g.picture).unwrap()).unwrap();
             let name = g.picture.trim_end_matches(".dds").trim_end_matches("diff").trim_end_matches(['_', '-']);
-            let masks = ["_emsk", "-emsk", "_envmsk", "_env_mask"]
-                .map(|m| a.read(&format!("{name}{m}.dds")).ok().and_then(|m| dds::decode(&m).ok()));
-            let mask = masks.into_iter().flatten().next().unwrap_or_else(|| grey(4, |_, _| 0));
-            let cover = cover(g.of, &own, &mask);
-            let glass = cover.iter().filter(|&&c| c >= 0.5).count() as f32 / cover.len() as f32;
-            let count = windows(&cover, own.width, own.height).1.len();
-            assert!(count > 0 && glass < 0.5, "{}: {count} windows, {glass} of it glass", g.picture);
+            let masks = ["_emsk", "-emsk", "0_emsk", "_envmsk", "_env_mask"].map(|m| format!("{name}{m}.dds"));
+            let mask = masks.iter().find(|m| a.read(m).is_ok()).map_or("", String::as_str);
+            let lit = picture(&a, g.picture, mask).unwrap_or_else(|| panic!("{} stays dark", g.picture));
+            // (the frames take a little of the light)
+            let glass = lit.pixels.chunks(4).filter(|p| p.iter().any(|&v| v > 60)).count() as f32 / (lit.width * lit.height) as f32;
+            assert!(glass > 0.0 && glass < 0.5, "{}: {glass} of it glass", g.picture);
         }
     }
 }

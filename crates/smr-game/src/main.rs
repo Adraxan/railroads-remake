@@ -3672,7 +3672,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             m.place_trains(&game, matrix);
             if let Some(l) = &mut lamps {
                 let (at, land) = (view.target, &game.world);
-                l.light(m.lit(&game, &stand), at, view.dist, &mut night, |p| land.height_at([p.x, p.y]));
+                let all = if night.windows > 0.0 { m.lit(&game, &stand) } else { Vec::new() };
+                l.light(all, at, view.dist, &mut night, |p| land.height_at([p.x, p.y]));
                 smr_game::light::set_sky(sun, night);
             }
             m.cache.set_eye(None);
