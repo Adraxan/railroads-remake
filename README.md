@@ -42,8 +42,6 @@
 |---|---|
 | ![Erfurt at night](docs/images/mod/erfurt-night.jpg) | ![A station at night](docs/images/mod/station-night.jpg) |
 
-![An engine with its headlights on](docs/images/mod/engine-night.jpg)
-
 [Each change on its own, with the bug fixes](docs/pieces.md) · [How the lights and towns work](docs/night.md)
 
 ## Install
