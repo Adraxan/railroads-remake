@@ -27,7 +27,7 @@ gentler light was chosen.
 
 ## Streets and cities by the year
 The option "Detailed Towns" gives the towns streets, trees, lanterns and smoking chimneys, and lets the large ones show their rank: the
-houses rise a little towards the middle, the landmark is larger and stands on a paved square. Where the houses stand and all of the game
+houses rise a little towards the middle, the landmark is larger and has a wider pavement of its own. Where the houses stand and all of the game
 stays as it was.
 
 Streets begin as earth. Broken stone comes first, then set stones and pavements with a kerb, from the middle of the large towns outwards.
