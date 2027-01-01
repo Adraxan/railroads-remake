@@ -3871,8 +3871,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // ---------- 2D overlay ----------
         set_default_camera();
         smr_game::light::set_direction(smr_game::light::SUN);
-        optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
-        atmosphere.draw(&opts);
+        let low =
+            atmosphere.low_sun(&opts).map(|[warm, cool]| optics::LowSun { warm, cool, shadows: (shadows.texture(), shadows.matrix()) });
+        let lit = optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt, low);
+        atmosphere.draw(&opts, lit);
         // lights go over the dark of the night, behind whatever stands before them
         if opts.lamps && atmosphere.night() > 0.0 {
             headlights::behind(&camera, || {

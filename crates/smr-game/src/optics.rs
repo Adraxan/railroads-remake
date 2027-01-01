@@ -14,6 +14,14 @@ pub struct Lens {
     size: (u32, u32),
 }
 
+/// The light of a low sun: what it does to the colours where it falls, with how strong it is, and
+/// where it does not, with the haze of a morning; and the shadows with their view.
+pub struct LowSun<'a> {
+    pub warm: [f32; 4],
+    pub cool: [f32; 4],
+    pub shadows: (&'a Texture2D, Mat4),
+}
+
 fn enabled(o: &Options) -> bool {
     o.fxaa || o.fog > 0.0 || o.volumetrics > 0 || o.motion_blur > 0.0 || o.focus_blur > 0.0
 }
@@ -25,13 +33,23 @@ fn needs_depth(o: &Options, moved: bool) -> bool {
 
 fn material() -> anyhow::Result<Paint> {
     use UniformType::{Float4, Mat4};
-    let uniforms = [("back", Mat4), ("last", Mat4), ("eye", Float4), ("sun", Float4), ("effects", Float4), ("viewport", Float4)]
-        .map(|(name, kind)| UniformDesc::new(name, kind))
-        .to_vec();
+    let uniforms = [
+        ("back", Mat4),
+        ("last", Mat4),
+        ("shade", Mat4),
+        ("eye", Float4),
+        ("sun", Float4),
+        ("effects", Float4),
+        ("viewport", Float4),
+        ("warm", Float4),
+        ("cool", Float4),
+    ]
+    .map(|(name, kind)| UniformDesc::new(name, kind))
+    .to_vec();
     Paint::new(
         "#version 150\nin vec3 position; uniform mat4 Projection, Model; void main(){ gl_Position=Projection*Model*vec4(position,1.0); }",
         include_str!("optics.glsl"),
-        MaterialParams { uniforms, textures: vec!["Depth".into(), "Clouds".into()], ..Default::default() },
+        MaterialParams { uniforms, textures: vec!["Depth".into(), "Clouds".into(), "Shade".into()], ..Default::default() },
     )
 }
 
@@ -102,22 +120,33 @@ impl Lens {
         }
     }
 
-    pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], clouds: &Texture2D, time: f32, dt: f32) {
+    /// True if the `low` sun has been drawn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        o: &Options,
+        camera: &Camera3D,
+        sun: [f32; 3],
+        clouds: &Texture2D,
+        time: f32,
+        dt: f32,
+        low: Option<LowSun>,
+    ) -> bool {
         let (w, h) = screen::pixels();
         // another size of the window is another try
         if std::mem::replace(&mut self.size, (w, h)) != (w, h) && self.missed > 0 {
             (self.failed, self.missed) = (false, 0);
         }
-        if !enabled(o) || self.failed || w == 0 || h == 0 {
+        if !(enabled(o) || low.is_some()) || self.failed || w == 0 || h == 0 {
             self.scene = None;
             self.previous = None;
-            return;
+            return false;
         }
         let matrix = camera.matrix();
         let last = self.previous_matrix(matrix, (w, h));
-        let depth = needs_depth(o, last != matrix);
+        let depth = low.is_some() || needs_depth(o, last != matrix);
         if !depth && !o.fxaa {
-            return;
+            return false;
         }
         if self.shader.is_none() {
             match material() {
@@ -125,7 +154,7 @@ impl Lens {
                 Err(e) => {
                     eprintln!("Optics: {e:#}");
                     self.failed = true;
-                    return;
+                    return false;
                 }
             }
         }
@@ -135,13 +164,13 @@ impl Lens {
         let Some(scene) = self.scene.as_ref() else {
             self.failed = true;
             eprintln!("Optics: depth attachment unavailable");
-            return;
+            return false;
         };
         if !resolve(scene, w as i32, h as i32, depth) {
             self.missed += 1;
             self.failed = self.missed > 10;
             self.scene = None;
-            return;
+            return false;
         }
         self.missed = 0;
         crate::perf::mark("resolve");
@@ -157,6 +186,11 @@ impl Lens {
         shader.set_uniform("sun", Vec3::from(sun).extend([0., 4., 10.][o.volumetrics.min(2)]));
         shader.set_uniform("effects", vec4(o.focus_blur, o.motion_blur * shutter, o.fog, o.fxaa as u8 as f32));
         shader.set_uniform("viewport", vec4(1. / w as f32, 1. / h as f32, drift.x, drift.y));
+        let (warm, cool) = low.as_ref().map_or(([0.0; 4], [0.0; 4]), |l| (l.warm, l.cool));
+        shader.set_uniform("warm", warm);
+        shader.set_uniform("cool", cool);
+        shader.set_uniform("shade", low.as_ref().map_or(Mat4::IDENTITY, |l| l.shadows.1));
+        shader.set_texture("Shade", low.as_ref().map_or(clouds, |l| l.shadows.0).clone());
         gl_use_material(shader);
         draw_texture_ex(
             &scene.texture,
@@ -166,6 +200,7 @@ impl Lens {
             DrawTextureParams { dest_size: Some(vec2(screen_width(), screen_height())), ..Default::default() },
         );
         gl_use_default_material();
+        low.is_some()
     }
 }
 
