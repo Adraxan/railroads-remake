@@ -5658,7 +5658,7 @@ impl Models {
     fn lit_cars(&self, view_proj: Mat4) -> impl Iterator<Item = (Mat4, &[smr_game::meshes::Pane], f32, f32)> {
         let f = smr_game::frustum::Frustum::new(view_proj);
         let seen = self.vehicles_now.iter().filter(move |v| !v.model.panes.is_empty() && f.sees_sphere(v.at.w_axis.truncate(), 500.0));
-        seen.filter(|v| v.drawn().lit() > 0.0).map(|v| (v.at, &v.model.panes[..], v.lamp, v.model.min.z))
+        seen.filter(|v| v.lamp > 0.0).map(|v| (v.at, &v.model.panes[..], v.lamp, v.model.min.z))
     }
 
     /// The signals among what stands at the track, and their lenses.

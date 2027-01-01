@@ -499,8 +499,8 @@ pub struct Drawn<'a> {
     pub lamp: f32,
 }
 
-/// How much light burns in a car with nobody in it: a lamp or two, turned low.
-const EMPTY: f32 = 0.35;
+/// How much light burns in a car with nobody in it: none.
+const EMPTY: f32 = 0.0;
 
 impl Drawn<'_> {
     /// How solid a part is, 0 to 1.
@@ -516,7 +516,7 @@ impl Drawn<'_> {
         p.surface.turn.is_none_or(|[one, of]| self.turn % of == one)
     }
 
-    /// How far its lamps should be turned up: 1 with people in it, less for an empty car, 0 without windows.
+    /// How far its lamps should be turned up: 1 with people in it, 0 for an empty car or one without windows.
     pub fn lit(&self) -> f32 {
         let of = |p: &Part| if self.solid(p) > 0.01 { 1.0 } else { EMPTY };
         self.model.parts.iter().filter(|p| p.shines() && self.takes(p)).map(of).fold(0.0, f32::max)
@@ -800,7 +800,9 @@ impl Shade {
                     (n.plain, n.glow, n.own, n.sunlit, n.hilight) = (2.0, light, [0.0; 3], [0.0; 3], [0.0; 3]);
                     if d.solid(p) <= 0.01 {
                         // only the light, not the people
-                        (n.glow, n.hilight, n.clear) = ([0.0; 3], light.map(|c| c * 0.33), 0.0);
+                        // (the lamps of a car are on their way down; what else has such glass keeps to a third)
+                        let less = if d.lamp < 1.0 { 1.0 } else { 0.33 };
+                        (n.glow, n.hilight, n.clear) = ([0.0; 3], light.map(|c| c * less), 0.0);
                     }
                 }
                 // its maps matter only where the scene lights it by them, or for where its paint goes
