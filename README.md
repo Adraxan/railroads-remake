@@ -11,7 +11,7 @@
 =================================================================
 ```
 
-![Rotterdam in the evening](docs/images/mod/rotterdam-evening.jpg)
+![Berlin in the evening](docs/images/mod/berlin-evening.jpg)
 
 ## Credits
 
@@ -44,7 +44,7 @@
 
 ![An engine with its headlights on](docs/images/mod/engine-night.jpg)
 
-[More details](docs/night.md)
+[Each change on its own, with the bug fixes](docs/pieces.md) · [How the lights and towns work](docs/night.md)
 
 ## Install
 
