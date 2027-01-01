@@ -70,6 +70,8 @@ off at first.
 - **Own file:** `glass.rs`
 - **Also changes:** `reports.rs`, `ui.rs`, a row in `options.rs`, three lines in `main.rs`
 
+![A report page before and after](images/fixes/report-pages.jpg)
+
 ## Lights at night
 
 Windows, street lamps, headlights, cars, signals and the red lamps at the ends of tracks. Everything follows the year and the region.
