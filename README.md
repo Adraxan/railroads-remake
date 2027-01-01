@@ -7,6 +7,10 @@
 
 > A version of [**railroads-re**](https://github.com/gluchy1/railroads-remake) Extended with lit nights, shining signals and report pages of
 > smoked glass, true to the year of the game: [**what is new**](docs/night.md). The downloads below are those of the original project.
+>
+> **Made by** Adraxan (direction, artistic choices, play testing) and Claude, an AI by Anthropic (code). Dynamic lighting, weather and
+> optics are by [Kevin Hallmark](https://github.com/gluchy1/railroads-remake/pull/123), the remake itself by
+> [gluchy1 and its contributors](https://github.com/gluchy1/railroads-remake/graphs/contributors).
 
 **railroads-re** is an open-source remake of Sid Meier's Railroads! (2006) by Firaxis Games, written in Rust. It runs on Windows,
 macOS and Linux and needs the files of the original game.
