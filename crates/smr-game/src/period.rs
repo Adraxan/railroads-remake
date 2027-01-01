@@ -33,7 +33,7 @@ pub fn lamps(built: i32, now: i32, region: Region) -> Lamps {
     let (color, glow, beam, reach, at) = match (year, europe) {
         // in Britain lamps told what kind of train it was, as long as there was steam, and lit nothing
         (1840..1968, true) if region == Region::Britain => (oil, 0.9, 0.24, 1.3, BEAM),
-        (..1840, _) => (oil, 0.75, 0.26, 1.2, LANTERN),
+        (..1840, _) => (oil, 0.75, 0.24, 1.2, LANTERN),
         // signals to be seen by, that hardly light the track
         (..1920, true) => (oil, 1.0, 0.54, 2.2, BEAM),
         (..1957, true) => (bulb, 1.0, 0.8, 3.0, BEAM),
