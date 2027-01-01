@@ -140,6 +140,7 @@ and run from trains. All models are the game's own.
 
 - **Switch:** Options, tab "Style", "Animals"
 - **Code:** `animals.rs`, `period.rs`, `main.rs`, `render_model.rs`, `options.rs`
+- **Commits:** `5b1b0af`
 - **More:** [animals.md](animals.md)
 
 More about the code: [How the lights and towns work](night.md)
