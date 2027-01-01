@@ -42,10 +42,10 @@ impl Default for Wagon {
 }
 
 impl Wagon {
-    /// Turns its lamps up or down towards `aim`, in some two seconds.
+    /// Turns its lamps up or down towards `aim`, in some six seconds.
     pub fn turn_lamps(&mut self, aim: f32, dt: f32) -> f32 {
         let was = self.lamp.unwrap_or(aim);
-        let now = was + (aim - was).clamp(-dt / 2.5, dt / 2.5);
+        let now = was + (aim - was).clamp(-dt / 6.0, dt / 6.0);
         *self.lamp.insert(now)
     }
 

@@ -66,6 +66,8 @@ void main() {
         k = 0.6 * pow(1.0 - r, 3.0) + smoothstep(0.2, 0.03, r);
     }
     vec3 light = col.rgb * col.a * k;
+    // (it multiplies ground that the moon has made blue, and is to be seen in its own colour)
+    if (ground > 0.5) light *= vec3(1.3, 0.94, 0.56);
     // (the light of windows is laid on twice, that of lamps three times)
     frag = vec4(ground > 0.5 ? through(light, at, ground > 1.5 ? 2.0 : 3.0) : light, 1.0);
 }
@@ -144,7 +146,7 @@ impl Headlights {
             let to = to.normalize_or_zero();
             let facing = to.dot(l.ahead).max(0.0).sqrt();
             let c = if l.go { [0.34, 0.8, 0.27] } else { [1.0, 0.2, 0.07] };
-            let color = Color::new(c[0], c[1], c[2], 0.55 * strength * facing);
+            let color = Color::new(c[0], c[1], c[2], 0.42 * strength * facing);
             let right = to.cross(Vec3::Z).normalize_or_zero();
             let up = right.cross(to);
             let corner = |x: f32, y: f32| Vertex::new2(l.at + to * 3.0 + (right * x + up * y) * size, vec2(x, y), color);
@@ -335,8 +337,13 @@ fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, (worl
     let row = ALONG + 1;
     // no curtain of light from a bridge down to the ground
     let steep = |a: u16| (mesh.vertices[a as usize].position.z - mesh.vertices[(a + row) as usize].position.z).abs() > 30.0;
+    // (and no sharp edge where it ends there)
+    let ends: Vec<u16> = (0..AWAY * row).map(|k| first + k).filter(|&a| steep(a)).collect();
     let quads: Vec<u16> =
         (0..AWAY).flat_map(|j| (0..ALONG).map(move |i| first + j * row + i)).filter(|&a| !steep(a) && !steep(a + 1)).collect();
+    for a in ends {
+        mesh.vertices[a as usize].color[3] = 0;
+    }
     mesh.indices.extend(quads.into_iter().flat_map(|a| [a, a + 1, a + row + 1, a, a + row + 1, a + row]));
 }
 
