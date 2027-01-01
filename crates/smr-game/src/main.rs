@@ -787,12 +787,12 @@ struct PieceModels {
 }
 
 /// What the models of a piece of track depend on.
-fn piece_key(curve: &smr_game::network::Curve, spans: &[smr_game::structures::Span], platform: bool) -> u64 {
+fn piece_key(curve: &smr_game::network::Curve, spans: &[smr_game::structures::Span], more: [bool; 2]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     curve.coeff.iter().flatten().chain(&curve.profile).for_each(|v| v.to_bits().hash(&mut h));
     spans.iter().for_each(|s| (s.kind == smr_game::structures::Kind::Bridge, s.ty, s.start.to_bits(), &s.pieces, s.side).hash(&mut h));
-    platform.hash(&mut h);
+    more.hash(&mut h);
     h.finish()
 }
 
@@ -1729,6 +1729,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // what the first frame would wait for
     if let Some(m) = models.as_mut() {
         loading.step(&mut uitex, 6).await;
+        m.join = opts.grand;
         m.sync_track(&game);
         loading.step(&mut uitex, 7).await;
         m.sync_buildings(&mut game, &[], None);
@@ -3594,6 +3595,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             m.yards.update(&mut m.cache, &m.assets, &game, &mut m.fx, matrix, lived);
             m.works.update(&mut m.cache, &m.assets, &game, &mut m.fx, matrix, lived);
             m.scenery.update(&mut m.cache, &m.assets, &game.world, &mut m.fx, matrix, lived);
+            m.join = opts.grand;
             m.sync_track(&game);
             // (those the houses were put there for last)
             let version = m.buildings.as_ref().map(|b| b.0);
@@ -4621,6 +4623,8 @@ struct Models {
     ghost: Vec<PieceModels>,
     ghost_key: u64,
     bare: bool,
+    /// Bridges that run into each other are drawn as one.
+    join: bool,
     /// City buildings, and the state of the cities and stations they show.
     buildings: Option<(u64, Option<smr_game::render_model::Instanced>)>,
     /// The cities show their rank.
@@ -4748,6 +4752,7 @@ impl Models {
             chosen: [None; 3],
             depot_at: Default::default(),
             bare: false,
+            join: false,
             tried: None,
             assets,
             cache,
@@ -5051,6 +5056,7 @@ impl Models {
         });
         let platforms: Vec<usize> = (0..game.net.stations.len()).flat_map(|s| game.net.station_tracks(s)).collect();
         let key = platforms.iter().fold(key, |k, &p| (k ^ p as u64).wrapping_mul(0x100_0000_01b3));
+        let key = key ^ self.join as u64;
         if key == self.track_key {
             return;
         }
@@ -5062,7 +5068,7 @@ impl Models {
         }
         for (p, piece) in game.net.pieces.iter().enumerate() {
             let platform = platforms.contains(&p);
-            let k = piece_key(&piece.curve, &piece.spans, platform);
+            let k = piece_key(&piece.curve, &piece.spans, [platform, self.join]);
             let m = old.get_mut(&k).and_then(Vec::pop).unwrap_or_else(|| self.piece_models(game, &piece.curve, &piece.spans, platform));
             self.track.push((k, m));
         }
@@ -5103,21 +5109,23 @@ impl Models {
         // bridges and tunnels: their pieces bent along the curve from the span start, the second
         // models of them all after the first ones: the pane in a portal darkens
         // what is in it and hides what comes after it
+        let drawn = structures.drawn(spans, self.join);
         for second in [false, true] {
-            for span in spans {
+            for span in &drawn {
                 let out = if span.kind == Kind::Tunnel { &mut tunnels } else { &mut bridges };
                 let ty = &structures.types(span.kind)[span.ty];
                 let mut off = span.start;
                 for &k in &span.pieces {
                     let def = &ty.list(span.side)[k];
-                    let (start, len) = (off, def.len.max(1.0));
+                    let (start, len) = (off, def.len.max(1.0) * span.stretch);
                     off += len;
                     let place = |f: f32, y: f32, z: f32| {
                         let (p, yaw) = at(start + f * len);
                         (v3(p) + vec3(-yaw.sin() * y, yaw.cos() * y, z), yaw)
                     };
                     let Some(model) = (if second { def.model2.as_ref() } else { Some(&def.model) }) else { continue };
-                    self.cache.bend(&self.assets, model, len - 0.01, &|_| true, &place, out);
+                    // (one copy: `place` stretches it)
+                    self.cache.bend(&self.assets, model, def.len.max(1.0) - 0.01, &|_| true, &place, out);
                 }
             }
         }
