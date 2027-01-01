@@ -83,6 +83,13 @@ Windows, street lamps, headlights, cars, signals and the red lamps at the ends o
 - **Commits:** `8adf78c`, `3d943ca`, `f390490`, `651a3d0`, `0363e8b`, `e74b734`, `d4ae49e`, `083bb87`, `004cce5`, `cf0476d`, `dbf23d9`,
   `331b4ef`, `9754af8`, `cb319cb`, `3ae28d0`, `9a7aa21`, `51b14be`, `577e880`, `666b75f`, `eb4bffe`, `4c88f1b`
 
+The positions of the headlights and the look of a lamp are Kevin Hallmark's work. Whoever takes `eb4bffe`, please add this line at the end of
+its message, so that GitHub names Kevin too:
+
+```
+Co-authored-by: Kevin Hallmark <khallmark@users.noreply.github.com>
+```
+
 ## Evening and morning light
 
 The low sun colours only what it reaches, shadows turn cool, and moonlight has little colour.
