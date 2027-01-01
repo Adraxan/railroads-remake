@@ -17,6 +17,9 @@ Herds of cattle and sheep graze around the towns. Wolves and bears live at the e
 
 Animals in the way of a new track disappear.
 
+They are drawn up to 14,000 units from the camera, so they are there at every normal zoom. Until 2027-01-01 it was 5,200, and they
+appeared only when zoomed in.
+
 ## Sounds
 
 - Cattle and sheep call now and then, with the game's own quiet sounds from its farms. Nothing new was recorded.

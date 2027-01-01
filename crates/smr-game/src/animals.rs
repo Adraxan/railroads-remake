@@ -40,8 +40,10 @@ const TRACK: f32 = 46.0;
 /// A train that comes so near is run from, so far.
 const AFRAID: f32 = 620.0;
 const FLIGHT: [f32; 2] = [500.0, 800.0];
-/// Further from the eye than this they are too small to see.
-const SEEN: f32 = 5200.0;
+/// Further from the eye than this they are too small to see. (The map's camera is at most 8250 from what it looks at.)
+const SEEN: f32 = 14_000.0;
+/// From here on they move on every third frame only.
+const AFAR: f32 = 6000.0;
 
 /// How many there are in a year, as parts of the most there ever were; of the herds, how many are sheep.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,6 +266,8 @@ struct Beast {
     faces: f32,
     /// Track lies where it stands.
     gone: bool,
+    /// Seconds since it last moved.
+    since: f32,
 }
 
 type Look = Option<(Rc<Body>, Vec3, f32)>;
@@ -275,6 +279,8 @@ pub struct Animals {
     /// What they live there for, and the track they were kept off last.
     of: Option<u32>,
     track: Option<u64>,
+    /// Counts the frames.
+    turn: usize,
     /// Goes up when those who stand are others or elsewhere.
     pub version: u32,
 }
@@ -416,6 +422,7 @@ impl Animals {
                 foot,
                 faces,
                 gone: false,
+                since: 0.0,
             };
             b.stand(world);
             self.all.push(b);
@@ -451,11 +458,16 @@ impl Animals {
     /// Go on by `dt` seconds. `trains`: where their engines are.
     pub fn update(&mut self, world: &World, fx: &mut Effects, (view, eye): (Mat4, Vec3), trains: &[Vec2], dt: f32) {
         let sees = Frustum::new(view);
-        for b in self.all.iter_mut().filter(|b| !b.gone) {
+        self.turn += 1;
+        let turn = self.turn;
+        for (k, b) in self.all.iter_mut().enumerate().filter(|(_, b)| !b.gone) {
             if b.sort.wild() {
                 b.live(world, trains, dt);
             }
-            if b.near(eye) {
+            b.since += dt;
+            let afar = !b.near(eye, AFAR);
+            if b.near(eye, SEEN) && !(afar && (turn + k) % 3 > 0 && b.actor.drawn().is_some()) {
+                let dt = std::mem::take(&mut b.since);
                 let pace = b.rests(dt);
                 let played = Played::on(b.act.0, &mut b.act.1, dt * pace);
                 b.actor.play(fx, &[played], None, &sees, dt);
@@ -465,13 +477,13 @@ impl Animals {
 
     /// Those that stand still, or those that may run.
     pub fn drawn(&self, wild: bool, eye: Vec3) -> impl Iterator<Item = Drawn<'_>> {
-        self.all.iter().filter(move |b| !b.gone && b.sort.wild() == wild && b.near(eye)).filter_map(|b| b.actor.drawn())
+        self.all.iter().filter(move |b| !b.gone && b.sort.wild() == wild && b.near(eye, SEEN)).filter_map(|b| b.actor.drawn())
     }
 }
 
 impl Beast {
-    fn near(&self, eye: Vec3) -> bool {
-        self.actor.root.w_axis.truncate().distance_squared(eye) < SEEN * SEEN
+    fn near(&self, eye: Vec3, reach: f32) -> bool {
+        self.actor.root.w_axis.truncate().distance_squared(eye) < reach * reach
     }
 
     /// Put the model where it is.

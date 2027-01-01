@@ -137,6 +137,21 @@ struct Town {
     posts: Vec<Mesh>,
 }
 
+/// What `picture` has made.
+type Picture = Option<(Vec2, usize, usize, Vec<u8>, Vec<u8>)>;
+
+/// A town whose light is worked out beside the game: a large one takes longer than a frame may.
+struct Coming {
+    town: usize,
+    key: u64,
+    /// The ground of a station.
+    station: Option<Plot>,
+    feet: Vec<Vec3>,
+    lanterns: Vec<Vec3>,
+    posts: Vec<Mesh>,
+    picture: std::sync::mpsc::Receiver<Picture>,
+}
+
 pub struct Streets {
     paint: Paint,
     air: Paint,
@@ -145,6 +160,8 @@ pub struct Streets {
     /// By city, each with what it was lit for, and those still to look at.
     towns: Vec<Option<(u64, Town)>>,
     todo: std::collections::VecDeque<usize>,
+    /// The one that is being worked out beside the game.
+    coming: Option<Coming>,
     /// The light before the walls of all towns, and how wide the map is.
     walls: Option<(Texture2D, f32)>,
 }
@@ -186,7 +203,7 @@ impl Streets {
             )
         };
         let (air, lamp) = (glow(Comparison::Always)?, glow(Comparison::LessOrEqual)?);
-        Ok(Self { paint, air, lamp, of: None, towns: Vec::new(), todo: Default::default(), walls: None })
+        Ok(Self { paint, air, lamp, of: None, towns: Vec::new(), todo: Default::default(), coming: None, walls: None })
     }
 
     /// Light the streets of the towns, if anything changed: `of` stands for all that matters. A few at a
@@ -218,6 +235,21 @@ impl Streets {
                 }
             }
         }
+        if let Some(c) = &self.coming {
+            match c.picture.try_recv() {
+                Ok(picture) => {
+                    let c = self.coming.take().expect("just seen");
+                    // (it may be gone by now)
+                    if c.town < count {
+                        self.show(c, picture, world);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                // it failed: that town stays as it is
+                Err(_) => self.coming = None,
+            }
+            return;
+        }
         if self.todo.is_empty() {
             return;
         }
@@ -248,36 +280,61 @@ impl Streets {
             if self.towns[k].as_ref().is_some_and(|t| t.0 == key) {
                 continue;
             }
-            let before = self.towns[k].take().map(|t| (t.1.seen.low, t.1.seen.end()));
-            self.towns[k] = picture(plots, &others, monuments, &lanterns, &lamps).map(|(low, wide, high, mut dots, bright)| {
-                // the ground below a platform has none of its light, nor has what is right beside it
-                if let Some(s) = station {
-                    for (k, d) in dots.iter_mut().enumerate() {
-                        let p = low + (vec2((k % wide) as f32, (k / wide) as f32) + 0.5) * DOT;
-                        if smr_game::lanterns::inside(&s.plot, p, 30.0) {
-                            *d = 0;
-                        }
+            // one station more or less, and all after it have another number
+            if let Some(other) = self.towns.iter().position(|t| t.as_ref().is_some_and(|t| t.0 == key)) {
+                self.towns.swap(k, other);
+                continue;
+            }
+            let middle = |p: &Plot| (p[0] + p[2]) * 0.5;
+            let feet: Vec<Vec3> = match station {
+                Some(s) => vec![middle(&s.plot).extend(s.root.w_axis.z)],
+                None => houses.get(k).into_iter().flatten().zip(plots).map(|(h, p)| middle(p).extend(h.1.w_axis.z)).collect(),
+            };
+            // (a station's own lamps have posts in its model)
+            let ours = station.map_or(0, |s| s.lamps.len());
+            let posts = match station {
+                Some(s) if lanterns.len() > ours => smr_game::lanterns::posts(&s.posts, smr_game::lanterns::TALLER).into_iter().collect(),
+                Some(_) => Vec::new(),
+                None => lanterns.chunks(24).filter_map(|l| smr_game::lanterns::posts(l, 0.0)).collect(),
+            };
+            let (send, picture) = std::sync::mpsc::channel();
+            let of = (plots.clone(), others, monuments.clone(), lanterns.clone());
+            let work = move || {
+                let (plots, others, monuments, lanterns) = of;
+                // (nobody waits for it any more when another game was loaded)
+                let _ = send.send(self::picture(&plots, &others, &monuments, &lanterns, &lamps));
+            };
+            let coming = Coming { town: k, key, station: station.map(|s| s.plot), feet, lanterns, posts, picture };
+            if first {
+                work();
+                let picture = coming.picture.recv().ok().flatten();
+                self.show(coming, picture, world);
+            } else {
+                std::thread::spawn(work);
+                self.coming = Some(coming);
+                return;
+            }
+        }
+    }
+
+    /// Put the light of a town where its old one was.
+    fn show(&mut self, c: Coming, picture: Picture, world: &World) {
+        let Coming { town: k, key, station, feet, lanterns, posts, .. } = c;
+        let before = self.towns[k].take().map(|t| (t.1.seen.low, t.1.seen.end()));
+        self.towns[k] = picture.map(|(low, wide, high, mut dots, bright)| {
+            // the ground below a platform has none of its light, nor has what is right beside it
+            if let Some(plot) = station {
+                for (k, d) in dots.iter_mut().enumerate() {
+                    let p = low + (vec2((k % wide) as f32, (k / wide) as f32) + 0.5) * DOT;
+                    if smr_game::lanterns::inside(&plot, p, 30.0) {
+                        *d = 0;
                     }
                 }
-                let middle = |p: &Plot| (p[0] + p[2]) * 0.5;
-                let feet: Vec<Vec3> = match station {
-                    Some(s) => vec![middle(&s.plot).extend(s.root.w_axis.z)],
-                    None => houses.get(k).into_iter().flatten().zip(plots).map(|(h, p)| middle(p).extend(h.1.w_axis.z)).collect(),
-                };
-                // (a station's own lamps have posts in its model)
-                let ours = station.map_or(0, |s| s.lamps.len());
-                let posts = match station {
-                    Some(s) if lanterns.len() > ours => {
-                        smr_game::lanterns::posts(&s.posts, smr_game::lanterns::TALLER).into_iter().collect()
-                    }
-                    Some(_) => Vec::new(),
-                    None => lanterns.chunks(24).filter_map(|l| smr_game::lanterns::posts(l, 0.0)).collect(),
-                };
-                let seen = Dots { low, wide, high, bright };
-                (key, Town { lanterns, posts, ..Town::new(seen, &dots, &feet, world) })
-            });
-            self.onto_walls(k, before, world);
-        }
+            }
+            let seen = Dots { low, wide, high, bright };
+            (key, Town { lanterns, posts, ..Town::new(seen, &dots, &feet, world) })
+        });
+        self.onto_walls(k, before, world);
     }
 
     /// Write what town `k` has before its walls into the picture of the map, also where it was `before`.
@@ -288,22 +345,26 @@ impl Streets {
             (sheet, world.grid as f32 * smr_game::world::SPACING)
         });
         let now = self.towns.get(k).and_then(|t| t.as_ref()).map(|t| (t.1.seen.low, t.1.seen.end()));
-        let Some((low, end)) = before.into_iter().chain(now).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else { return };
         let dot = *across / MAP as f32;
         let clip = |v: f32| (v.max(0.0) as usize).min(MAP);
         let of = |v: f32| (v + *across / 2.0) / dot;
-        let [x0, y0, x1, y1] = [clip(of(low.x)), clip(of(low.y)), clip(of(end.x).ceil()), clip(of(end.y).ceil())];
-        if x0 >= x1 || y0 >= y1 {
-            return;
+        // (each by itself: a station may have been somewhere else on the map)
+        for (low, end) in before.into_iter().chain(now) {
+            let [x0, y0, x1, y1] = [clip(of(low.x)), clip(of(low.y)), clip(of(end.x).ceil()), clip(of(end.y).ceil())];
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let here = |d: &&Dots| (d.low - dot).cmplt(end).all() && (d.end() + dot).cmpgt(low).all();
+            let all: Vec<&Dots> = self.towns.iter().flatten().map(|t| &t.1.seen).filter(here).collect();
+            let mut bytes = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+            for (y, x) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (y, x))) {
+                let p = (vec2(x as f32, y as f32) + 0.5) * dot - *across / 2.0;
+                let most = all.iter().map(|d| d.at(p)).fold(0.0, f32::max);
+                bytes.extend([most as u8, most as u8, most as u8, 255]);
+            }
+            let image = Image { bytes, width: (x1 - x0) as u16, height: (y1 - y0) as u16 };
+            sheet.update_part(&image, x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32);
         }
-        let mut bytes = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
-        for (y, x) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (y, x))) {
-            let p = (vec2(x as f32, y as f32) + 0.5) * dot - *across / 2.0;
-            let most = self.towns.iter().flatten().map(|t| t.1.seen.at(p)).fold(0.0, f32::max);
-            bytes.extend([most as u8, most as u8, most as u8, 255]);
-        }
-        let image = Image { bytes, width: (x1 - x0) as u16, height: (y1 - y0) as u16 };
-        sheet.update_part(&image, x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32);
     }
 
     /// The light before the walls, a picture of the whole map, and one over how wide that is.
@@ -317,6 +378,7 @@ impl Streets {
         self.of = None;
         self.towns.clear();
         self.todo.clear();
+        self.coming = None;
     }
 
     /// The posts of the lanterns, by day as well.
@@ -500,13 +562,7 @@ fn inside(plot: &Plot, p: Vec2) -> bool {
 
 /// How bright the ground of a town is: its low corner, how many dots it has across and up, and those;
 /// and the same of what falls on the walls.
-fn picture(
-    plots: &[Plot],
-    others: &[Plot],
-    monuments: &[usize],
-    lanterns: &[Vec3],
-    lamps: &crate::period::Streets,
-) -> Option<(Vec2, usize, usize, Vec<u8>, Vec<u8>)> {
+fn picture(plots: &[Plot], others: &[Plot], monuments: &[usize], lanterns: &[Vec3], lamps: &crate::period::Streets) -> Picture {
     let corners = || plots.iter().flatten().copied();
     let edge = OUT + lamps.reach.max(MELT * 2.0) + DOT * 2.0;
     let low = corners().reduce(Vec2::min)? - edge;
