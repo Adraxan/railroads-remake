@@ -11,13 +11,13 @@
 
 ## What the mod changes
 
-Only the looks. The rules stay the same, your old saves still work, and it runs on every map.
-
-- Windows, street lamps, trains and signals light up at night. You can play by day, at night or let it change
-- Towns have real streets, trees, lamps and smoke from the chimneys
-- Big cities look bigger and their landmarks stand out
-- It all changes with the year: candles and mostly dirt roads in 1835, electric light and asphalt in 1940
-- Europe and America each get their own look for the time
+- Day/night cycle (by Kevin Hallmark)
+- Lights on train cars and windows
+- Street lamps and glowing signals
+- Smoke from chimneys
+- Streets, pavements and trees in towns
+- Bigger city centers
+- Looks change with the year
 
 | | |
 |---|---|
@@ -25,7 +25,7 @@ Only the looks. The rules stay the same, your old saves still work, and it runs 
 | ![Berlin at night](docs/images/mod/berlin-night.jpg) | ![Munich at night](docs/images/mod/munich-night.jpg) |
 | ![A passenger train at night](docs/images/mod/train-night.jpg) | ![An old train at night](docs/images/mod/old-train-night.jpg) |
 
-More about how it works is in [docs/night.md](docs/night.md).
+[More details](docs/night.md)
 
 This is a modified version of [railroads-re](https://github.com/gluchy1/railroads-remake). The first changes are from 31 December 2026,
 the full list is in the commits. If something is broken here, please don't report it to the original project.
