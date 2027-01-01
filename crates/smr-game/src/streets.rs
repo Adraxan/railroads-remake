@@ -14,22 +14,39 @@ in vec2 texcoord;
 in vec4 color0;
 out vec2 uv;
 out vec4 col;
+out vec3 at;
 uniform mat4 Model;
 uniform mat4 Projection;
 void main() {
     gl_Position = Projection * Model * vec4(position, 1.0);
     uv = texcoord;
+    at = position;
     col = color0 / 255.0;
 }
 "#;
 
-const FS: &str = r#"#version 150
-precision highp float;
+/// The light of a lamp on the ground, laid over what is there `times` times. That is dark already where
+/// the moon throws a shadow; the lamp knows nothing of the moon and has to be as bright there.
+pub const GLSL_THROUGH: &str = r#"
+uniform mat4 shadow_matrix;
+uniform sampler2D Shadow;
+vec3 through(vec3 light, vec3 at, float times) {
+    float left = sqrt(texture(Shadow, (shadow_matrix * vec4(at, 1.0)).xy * 0.5 + 0.5).r);
+    return pow(1.0 + (pow(1.0 + light, vec3(times)) - 1.0) / max(left, 0.4), vec3(1.0 / times)) - 1.0;
+}
+"#;
+
+/// How often the light is laid on the ground: what is there is at most doubled by one, and the night
+/// leaves little of it.
+const TIMES: usize = 3;
+
+const FS: &str = r#"
 in vec2 uv;
 in vec4 col;
+in vec3 at;
 out vec4 frag;
 uniform sampler2D Texture;
-void main() { frag = vec4(col.rgb * texture(Texture, uv).r, 1.0); }
+void main() { frag = vec4(through(col.rgb * texture(Texture, uv).r, at, 3.0), 1.0); }
 "#;
 
 /// The glow in the air over a town, a soft round of light.
@@ -53,6 +70,10 @@ const TILE: usize = 4;
 /// How far in front of a wall its lamps hang, and how far apart.
 const OUT: f32 = 16.0;
 const APART: f32 = 80.0;
+/// How far the light of a row of windows reaches over the ground before it.
+const SILL: f32 = 75.0;
+/// The light that the walls see lies on one picture of the whole map with so many dots on a side.
+const MAP: usize = 1024;
 /// How strong the light is on the ground and at the foot of the walls.
 const GROUND: f32 = 2.7;
 pub const WALLS: f32 = 2.5;
@@ -73,8 +94,36 @@ pub fn from_afar(far: f32) -> f32 {
     1.0 - 0.55 * ((far - 2000.0) / 6000.0).clamp(0.0, 1.0)
 }
 
+/// How bright something is, dot by dot from a low corner on.
+struct Dots {
+    low: Vec2,
+    wide: usize,
+    high: usize,
+    bright: Vec<u8>,
+}
+
+impl Dots {
+    /// At a place, mixed of the four around it.
+    fn at(&self, p: Vec2) -> f32 {
+        let q = (p - self.low) / DOT - 0.5;
+        let (x, y) = (q.x.floor(), q.y.floor());
+        let dot = |x: f32, y: f32| {
+            let inside = x >= 0.0 && y >= 0.0 && (x as usize) < self.wide && (y as usize) < self.high;
+            if inside { self.bright[y as usize * self.wide + x as usize] as f32 } else { 0.0 }
+        };
+        let (fx, fy) = (q.x - x, q.y - y);
+        (dot(x, y) * (1.0 - fx) + dot(x + 1.0, y) * fx) * (1.0 - fy) + (dot(x, y + 1.0) * (1.0 - fx) + dot(x + 1.0, y + 1.0) * fx) * fy
+    }
+
+    fn end(&self) -> Vec2 {
+        self.low + vec2(self.wide as f32, self.high as f32) * DOT
+    }
+}
+
 struct Town {
     sheet: Texture2D,
+    /// What falls on the walls.
+    seen: Dots,
     /// Pieces of ground, small enough for one drawing each.
     ground: Vec<Mesh>,
     middle: Vec3,
@@ -96,6 +145,8 @@ pub struct Streets {
     /// By city, each with what it was lit for, and those still to look at.
     towns: Vec<Option<(u64, Town)>>,
     todo: std::collections::VecDeque<usize>,
+    /// The light before the walls of all towns, and how wide the map is.
+    walls: Option<(Texture2D, f32)>,
 }
 
 /// The ground a house stands on: its corners, one after another.
@@ -106,7 +157,7 @@ impl Streets {
         use miniquad::*;
         let paint = Paint::new(
             VS,
-            FS,
+            &["#version 150\nprecision highp float;\n", GLSL_THROUGH, FS].concat(),
             MaterialParams {
                 pipeline_params: PipelineParams {
                     depth_test: Comparison::LessOrEqual,
@@ -115,7 +166,8 @@ impl Streets {
                     color_blend: Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::DestinationColor), BlendFactor::One)),
                     ..Default::default()
                 },
-                ..Default::default()
+                uniforms: vec![UniformDesc::new("shadow_matrix", UniformType::Mat4)],
+                textures: vec!["Shadow".into()],
             },
         )?;
         let glow = |depth_test| {
@@ -134,7 +186,7 @@ impl Streets {
             )
         };
         let (air, lamp) = (glow(Comparison::Always)?, glow(Comparison::LessOrEqual)?);
-        Ok(Self { paint, air, lamp, of: None, towns: Vec::new(), todo: Default::default() })
+        Ok(Self { paint, air, lamp, of: None, towns: Vec::new(), todo: Default::default(), walls: None })
     }
 
     /// Light the streets of the towns, if anything changed: `of` stands for all that matters. A few at a
@@ -176,16 +228,51 @@ impl Streets {
             if self.towns[k].as_ref().is_some_and(|t| t.0 == key) {
                 continue;
             }
-            self.towns[k] = picture(plots, &others, monuments, &lanterns, &lamps).map(|(low, wide, high, dots)| {
+            let before = self.towns[k].take().map(|t| (t.1.seen.low, t.1.seen.end()));
+            self.towns[k] = picture(plots, &others, monuments, &lanterns, &lamps).map(|(low, wide, high, dots, bright)| {
                 let feet: Vec<Vec3> = all.iter().zip(plots).map(|(h, p)| ((p[0] + p[2]) * 0.5).extend(h.1.w_axis.z)).collect();
                 let posts = lanterns.chunks(24).filter_map(smr_game::lanterns::posts).collect();
-                (key, Town { lanterns, posts, ..Town::new(low, wide, high, &dots, &feet, world) })
+                let seen = Dots { low, wide, high, bright };
+                (key, Town { lanterns, posts, ..Town::new(seen, &dots, &feet, world) })
             });
+            self.onto_walls(k, before, world);
         }
+    }
+
+    /// Write what town `k` has before its walls into the picture of the map, also where it was `before`.
+    fn onto_walls(&mut self, k: usize, before: Option<(Vec2, Vec2)>, world: &World) {
+        let (sheet, across) = self.walls.get_or_insert_with(|| {
+            let sheet = Texture2D::from_rgba8(MAP as u16, MAP as u16, &[0; MAP * MAP * 4]);
+            sheet.set_filter(FilterMode::Linear);
+            (sheet, world.grid as f32 * smr_game::world::SPACING)
+        });
+        let now = self.towns[k].as_ref().map(|t| (t.1.seen.low, t.1.seen.end()));
+        let Some((low, end)) = before.into_iter().chain(now).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else { return };
+        let dot = *across / MAP as f32;
+        let clip = |v: f32| (v.max(0.0) as usize).min(MAP);
+        let of = |v: f32| (v + *across / 2.0) / dot;
+        let [x0, y0, x1, y1] = [clip(of(low.x)), clip(of(low.y)), clip(of(end.x).ceil()), clip(of(end.y).ceil())];
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let mut bytes = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+        for (y, x) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (y, x))) {
+            let p = (vec2(x as f32, y as f32) + 0.5) * dot - *across / 2.0;
+            let most = self.towns.iter().flatten().map(|t| t.1.seen.at(p)).fold(0.0, f32::max);
+            bytes.extend([most as u8, most as u8, most as u8, 255]);
+        }
+        let image = Image { bytes, width: (x1 - x0) as u16, height: (y1 - y0) as u16 };
+        sheet.update_part(&image, x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32);
+    }
+
+    /// The light before the walls, a picture of the whole map, and one over how wide that is.
+    pub fn walls(&self) -> Option<(&Texture2D, f32)> {
+        self.walls.as_ref().map(|(t, across)| (t, 1.0 / across))
     }
 
     /// All of it is of no use any more.
     pub fn forget(&mut self) {
+        self.walls = None;
         self.of = None;
         self.towns.clear();
         self.todo.clear();
@@ -194,14 +281,16 @@ impl Streets {
     /// The posts of the lanterns, by day as well.
     pub fn draw_posts(&self, camera: &Camera3D) {
         let frustum = Frustum::new(camera.matrix());
-        // from farther away they are thinner than a dot of the screen
-        let near = |t: &&Town| camera.position.distance(t.middle) < t.reach + 5000.0 && frustum.sees_sphere(t.middle, t.reach);
+        // from farther away even their heads are thinner than a dot of the screen: nobody sees them go
+        let near = |t: &&Town| camera.position.distance(t.middle) < t.reach + 15_000.0 && frustum.sees_sphere(t.middle, t.reach);
         self.towns.iter().flatten().map(|t| &t.1).filter(near).flat_map(|t| &t.posts).for_each(draw_mesh);
     }
 
     /// `strength`: 0 by day, 1 at night.
-    pub fn draw(&self, camera: &Camera3D, light: &crate::period::Streets, strength: f32) {
+    pub fn draw(&self, camera: &Camera3D, light: &crate::period::Streets, strength: f32, shadows: (&Texture2D, Mat4)) {
         let frustum = Frustum::new(camera.matrix());
+        self.paint.set_uniform("shadow_matrix", shadows.1);
+        self.paint.set_texture("Shadow", shadows.0.clone());
         gl_use_material(&self.paint);
         for t in self.towns.iter().flatten().map(|t| &t.1).filter(|t| frustum.sees_sphere(t.middle, t.reach)) {
             // the more the lamps melt into one glow, the less each of them dazzles
@@ -220,8 +309,7 @@ impl Streets {
                     })
                     .collect();
                 let mesh = Mesh { vertices, indices: piece.indices.clone(), texture: Some(t.sheet.clone()) };
-                // (what is there is at most doubled by one; the night leaves little of it)
-                for _ in 0..3 {
+                for _ in 0..TIMES {
                     draw_mesh(&mesh);
                 }
             }
@@ -266,7 +354,8 @@ impl Streets {
 }
 
 impl Town {
-    fn new(low: Vec2, wide: usize, high: usize, dots: &[u8], feet: &[Vec3], world: &World) -> Self {
+    fn new(seen: Dots, dots: &[u8], feet: &[Vec3], world: &World) -> Self {
+        let (low, wide, high) = (seen.low, seen.wide, seen.high);
         let rgba: Vec<u8> = dots.iter().flat_map(|&d| [d, d, d, 255]).collect();
         let sheet = Texture2D::from_rgba8(wide as u16, high as u16, &rgba);
         sheet.set_filter(FilterMode::Linear);
@@ -314,6 +403,7 @@ impl Town {
             lanterns: Vec::new(),
             posts: Vec::new(),
             sheet,
+            seen,
             ground,
             heart: heart + Vec3::Z * 60.0,
             round,
@@ -345,14 +435,15 @@ fn inside(plot: &Plot, p: Vec2) -> bool {
     (0..4).all(|k| (plot[(k + 1) % 4] - plot[k]).perp_dot(p - plot[k]) > 0.0)
 }
 
-/// How bright the ground of a town is: its low corner, how many dots it has across and up, and those.
+/// How bright the ground of a town is: its low corner, how many dots it has across and up, and those;
+/// and the same of what falls on the walls.
 fn picture(
     plots: &[Plot],
     others: &[Plot],
     monuments: &[usize],
     lanterns: &[Vec3],
     lamps: &crate::period::Streets,
-) -> Option<(Vec2, usize, usize, Vec<u8>)> {
+) -> Option<(Vec2, usize, usize, Vec<u8>, Vec<u8>)> {
     let corners = || plots.iter().flatten().copied();
     let edge = OUT + lamps.reach.max(MELT * 2.0) + DOT * 2.0;
     let low = corners().reduce(Vec2::min)? - edge;
@@ -365,12 +456,38 @@ fn picture(
     let mut sum = vec![0f32; wide * high];
     for (_, plot) in plots.iter().enumerate().filter(|(n, _)| !monuments.contains(n)) {
         // what falls out of windows and doors, less than from a lantern; from a hut on its own the least
-        let (reach, strong) = if smr_game::paving::in_town(plots, plot) { (0.8 * lamps.reach, 0.55) } else { (0.5 * lamps.reach, 0.5) };
+        let (reach, strong) = if smr_game::paving::in_town(plots, plot) { (0.8 * lamps.reach, 0.4) } else { (0.5 * lamps.reach, 0.5) };
         for k in 0..4 {
             let (a, b) = (plot[k], plot[(k + 1) % 4]);
             let along = (b - a).normalize_or_zero();
             let out = vec2(along.y, -along.x);
-            let count = ((b - a).length() / APART).round().max(1.0) as usize;
+            // all along it a little of the many windows over each other, more with the years
+            let long = (b - a).length();
+            // (where it is not against another house)
+            let parts = (long / DOT).ceil().max(1.0);
+            let open: Vec<bool> = (0..parts as usize)
+                .map(|i| {
+                    let at = a + along * long * (i as f32 + 0.5) / parts + out * OUT;
+                    !plots.iter().chain(others).any(|p| inside(p, at))
+                })
+                .collect();
+            let (from, to) = (a.min(b) - SILL, a.max(b) + SILL);
+            let (from, to) = (((from - low) / DOT).max(Vec2::ZERO), ((to - low) / DOT).ceil());
+            for y in from.y as usize..(to.y as usize).min(high) {
+                for x in from.x as usize..(to.x as usize).min(wide) {
+                    let p = low + (vec2(x as f32, y as f32) + 0.5) * DOT - a;
+                    let (beside, before) = (p.dot(along), p.dot(out));
+                    let past = (beside - long).max(-beside).max(0.0);
+                    let part = (beside / long.max(1.0) * parts).clamp(0.0, parts - 1.0) as usize;
+                    if !open[part] {
+                        continue;
+                    }
+                    let front = (before / DOT + 0.5).clamp(0.0, 1.0);
+                    let near = (1.0 - before.hypot(past) / SILL).max(0.0);
+                    sum[y * wide + x] += (0.1 + 0.25 * lamps.share) * front * near * near * (3.0 - 2.0 * near);
+                }
+            }
+            let count = (long / APART).round().max(1.0) as usize;
             for i in 0..count {
                 // the same lamps every time the town is lit, also when it has grown
                 let seed = smr_game::lanterns::seed(plot, k * 16 + i);
@@ -394,6 +511,8 @@ fn picture(
             }
         }
     }
+    // a wall has little of that: nobody would see where it comes from
+    let mut seen: Vec<f32> = sum.iter().map(|v| 0.2 * v).collect();
     // many lamps together are not as many times brighter
     for at in lanterns.iter().map(|l| l.truncate()) {
         let reach = 0.9 * lamps.reach;
@@ -404,14 +523,16 @@ fn picture(
                 let p = low + (vec2(x as f32, y as f32) + 0.5) * DOT - at;
                 let near = (1.0 - p.length_squared() / (reach * reach)).max(0.0);
                 // (flat in the middle: a small bright spot looks like a fire)
-                sum[y * wide + x] += 0.75 * near * near * (3.0 - 2.0 * near);
+                let bright = near * near * (3.0 - 2.0 * near);
+                sum[y * wide + x] += 0.75 * bright;
+                seen[y * wide + x] += 1.1 * bright;
             }
         }
     }
     let glow = melted(&sum.iter().map(|v| 1.0 - (-v).exp()).collect::<Vec<_>>(), wide, high);
     let all = sum.iter().zip(&glow).map(|(v, g)| v * (1.0 - 0.55 * lamps.aura) + 0.7 * lamps.aura * g);
-    let dots = all.map(|v| (255.0 * (1.0 - (-v).exp())) as u8).collect();
-    Some((low, wide, high, dots))
+    let byte = |v: f32| (255.0 * (1.0 - (-v).exp())) as u8;
+    Some((low, wide, high, all.map(byte).collect(), seen.into_iter().map(byte).collect()))
 }
 
 /// The light of all lamps spread over `MELT` around each.
@@ -461,7 +582,7 @@ mod tests {
     #[test]
     fn light_falls_on_the_street_and_not_into_the_house() {
         let lamps = crate::period::Streets { color: [1.0; 3], share: 1.0, reach: 90.0, aura: 0.0 };
-        let (low, wide, high, dots) = picture(&[HOUSE], &[], &[], &[], &lamps).unwrap();
+        let (low, wide, high, dots, _) = picture(&[HOUSE], &[], &[], &[], &lamps).unwrap();
         assert_eq!((wide % TILE, high % TILE, dots.len()), (0, 0, wide * high));
         let at = |p: Vec2| {
             let d = (p - low) / DOT;
@@ -476,7 +597,7 @@ mod tests {
     fn a_wall_against_another_house_has_no_lamps() {
         let next = HOUSE.map(|p| p + vec2(200.0, 0.0));
         let lamps = crate::period::Streets { color: [1.0; 3], share: 1.0, reach: 40.0, aura: 0.0 };
-        let (low, wide, _, dots) = picture(&[HOUSE, next], &[], &[], &[], &lamps).unwrap();
+        let (low, wide, _, dots, _) = picture(&[HOUSE, next], &[], &[], &[], &lamps).unwrap();
         let d = (vec2(200.0, 100.0) - low) / DOT;
         assert_eq!(dots[d.y as usize * wide + d.x as usize], 0);
     }

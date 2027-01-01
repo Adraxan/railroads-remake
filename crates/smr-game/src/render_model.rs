@@ -692,6 +692,11 @@ void main() {
         float close = 1.0 - smoothstep(0.6, 2.2, small);
         float pane = smoothstep(mix(0.08, 0.2, close), mix(0.3, 0.42, close), e.r);
         float deep = textureLod(EnvMask, uv, 2.6).r;
+        // Panes of a few dots each, as small houses have, would be a handful of sparks: the light
+        // reaches over bars as thin as that, and they are seen as a shade in it. Large windows near by
+        // keep their bars.
+        float whole = smoothstep(0.05, 0.2, textureLod(EnvMask, uv, max(small, 0.0) + 1.4).r);
+        pane = max(pane, 0.72 * whole * (1.0 - close * smoothstep(0.1, 0.26, deep)));
         pane *= mix(1.0, 0.5 + 1.0 * smoothstep(0.06, 0.34, deep), close);
         float wall = textureLod(EnvMask, uv, 3.6).r;
         float kind = fract(own * 17.0 + house * 3.0);
@@ -700,10 +705,11 @@ void main() {
         float far = smoothstep(2.2, 4.2, small);
         lit = mix(lit, night * glim.a, far);
         c = mix(c, bright.a * 0.82 * mix(glim.rgb, bright.rgb, 0.5), far);
-        // the lamps of the street reach the foot of the walls, here more and there less
-        float some = 0.6 + 0.4 * sin(at.x * 0.043 + house * 6.0) * sin(at.y * 0.043 + house * 9.0);
+        // the lanterns before a wall reach its foot: it is as bright as the place in front of it
+        // (see streets.rs; `weights.y` is one over the width of the map)
+        float before = texture2D(tex1, (at.xy + normalize(nrm).xy * 24.0) * weights.y + 0.5).r * step(1e-9, weights.y);
         float up = max(high, 0.0);
-        float foot = 0.7 * exp(-up / 70.0) * some * (1.0 - 0.45 * street.a);
+        float foot = 1.05 * exp(-up / 75.0) * before * (1.0 - 0.3 * street.a);
         // and the glow of all of them together goes far up
         // a monument has no lamps on its walls, only the lanterns before it
         foot *= mix(0.45, 1.0, weights.x);
@@ -778,6 +784,9 @@ struct InstUniforms {
     /// The light of the streets, and how much of it is one glow over the town.
     street: [f32; 4],
 }
+
+/// How much night there is, what the windows and the streets are like, and the light before the walls (see `draw_lit`).
+type ByNight<'a> = (f32, [[f32; 4]; 2], [f32; 4], Option<(&'a Texture2D, f32)>);
 
 struct InstDraw {
     mesh: Mesh,
@@ -1039,8 +1048,17 @@ impl Instanced {
 
     /// The light of its windows, added to the picture: `night` of 0 to 1, and what they are like
     /// (the darkest with the part that is lit, the lightest with how bright they are).
-    pub fn draw_lit(&self, view_proj: Mat4, eye: Vec3, night: f32, windows: [[f32; 4]; 2], street: [f32; 4]) {
-        self.pass(view_proj, eye, 3, 1.0, None, (night, windows, street));
+    /// `before` the walls there is so much light, on a picture of the whole map, and one over its width.
+    pub fn draw_lit(
+        &self,
+        view_proj: Mat4,
+        eye: Vec3,
+        night: f32,
+        windows: [[f32; 4]; 2],
+        street: [f32; 4],
+        before: Option<(&Texture2D, f32)>,
+    ) {
+        self.pass(view_proj, eye, 3, 1.0, None, (night, windows, street, before));
     }
 
     /// The same of some cities, by their numbers.
@@ -1055,7 +1073,7 @@ impl Instanced {
     }
 
     fn draw_pass(&self, view_proj: Mat4, eye: Vec3, pipeline: usize, solid: f32, of: Option<&[bool]>) {
-        self.pass(view_proj, eye, pipeline, solid, of, (0.0, Default::default(), [0.0, 0.0, 0.0, 1.0]));
+        self.pass(view_proj, eye, pipeline, solid, of, (0.0, Default::default(), [0.0, 0.0, 0.0, 1.0], None));
     }
 
     fn pass(
@@ -1065,7 +1083,7 @@ impl Instanced {
         pipeline: usize,
         solid: f32,
         of: Option<&[bool]>,
-        (night, windows, street): (f32, [[f32; 4]; 2], [f32; 4]),
+        (night, windows, street, before): ByNight,
     ) {
         let mut seen = self.seen.borrow_mut();
         if of.is_some() || seen.view != Some(view_proj) {
@@ -1081,12 +1099,16 @@ impl Instanced {
         direct::draw(|pen| {
             pen.line(&self.line[pipeline]);
             for d in self.draws.iter().filter(|d| seen.counts[d.group] > 0) {
-                pen.pictures(&d.pictures, d.pictures.len());
+                let mut pictures = d.pictures;
+                if let Some((t, _)) = before {
+                    pictures[1] = picture(t);
+                }
+                pen.pictures(&pictures, pictures.len());
                 pen.numbers(&InstUniforms {
                     mvp: view_proj,
                     sun: crate::light::direction(),
                     // (of its light the shader is told whether it has windows)
-                    weights: if pipeline == 3 { [f32::from(d.windows), 0.0, 0.0, 0.0] } else { d.weights },
+                    weights: if pipeline == 3 { [f32::from(d.windows), before.map_or(0.0, |b| b.1), 0.0, 0.0] } else { d.weights },
                     mode: if pipeline == 3 { 2.0 } else { self.mode },
                     cam: cam.to_array(),
                     solid,

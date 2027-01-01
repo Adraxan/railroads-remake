@@ -1215,6 +1215,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut optics = optics::Lens::default();
     let mut atmosphere = atmosphere::Sky::default();
     let mut headlights: Option<Option<headlights::Headlights>> = None;
+    let mut beds = headlights::Beds::default();
     let mut streets: Option<Option<streets::Streets>> = None;
     // the ground of the houses of each town, what it is for and a number that is new each time
     let mut town_plots: (Option<u32>, Vec<Vec<smr_game::paving::Plot>>, u64) = (None, Vec::new(), 0);
@@ -3585,8 +3586,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             atmosphere.previous = sun;
         }
         smr_game::light::set_direction(sun);
-        // station buildings and signals
         smr_game::fx::set_wind(opts.grand.then(|| chimneys::way(wind)));
+        // station buildings and signals
         let mut small: Vec<(String, Mat4)> = Vec::new();
         let mut stand: Vec<(usize, Mat4)> = Vec::new();
         // the track a buffer stop belongs to shares its colour
@@ -3884,9 +3885,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                         let light = period::streets(year, usize::MAX);
                         let afar = streets::from_afar(camera.position.distance(camera.target));
                         let [r, g, b] = light.color.map(|c| streets::WALLS * c * atmosphere.night() * afar);
-                        city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(year), [r, g, b, light.aura]);
+                        let before = streets.as_ref().and_then(|s| s.as_ref()?.walls());
+                        city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(year), [r, g, b, light.aura], before);
                         if let Some(Some(s)) = &streets {
-                            s.draw(&camera, &light, atmosphere.night());
+                            s.draw(&camera, &light, atmosphere.night(), (shadows.texture(), shadows.matrix()));
                         }
                     }
                     let signals = period::signals(game.calendar.year as i32) * atmosphere.night();
@@ -3898,8 +3900,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                         headlights = Some(headlights::Headlights::new().map_err(|e| eprintln!("headlights: {e:#}")).ok());
                     }
                     if let Some(Some(h)) = &headlights {
-                        h.draw(&m.lamps, &game.world, &camera, atmosphere.night());
-                        h.draw_cars(m.lit_cars(matrix), &game.world, &camera, cars, burns);
+                        beds.update(m.track_key, &game.net);
+                        h.set_shadows((shadows.texture(), shadows.matrix()));
+                        h.draw(&m.lamps, (&game.world, &beds), &camera, atmosphere.night());
+                        h.draw_cars(m.lit_cars(matrix), (&game.world, &beds), &camera, cars, burns);
                         let lenses: Vec<_> = m.signals(&small).flat_map(|(_, at, lights)| headlights::Lens::of(at, lights)).collect();
                         h.draw_signals(&lenses, &camera, signals);
                     }

@@ -4,6 +4,7 @@
 use macroquad::prelude::*;
 use smr_game::direct::Paint;
 use smr_game::meshes::Pane;
+use smr_game::network::Network;
 use smr_game::world::World;
 
 /// The lamps of an engine: the middle of its front, which way they shine, and how long the engine is.
@@ -34,20 +35,22 @@ in vec2 texcoord;
 in vec4 color0;
 out vec2 uv;
 out vec4 col;
+out vec3 at;
 uniform mat4 Model;
 uniform mat4 Projection;
 void main() {
     gl_Position = Projection * Model * vec4(position, 1.0);
     uv = texcoord;
+    at = position;
     col = color0 / 255.0;
 }
 "#;
 
 /// `uv`: from the middle to the edge of a glow; or across the light on the ground (-1 to 1) and along it.
-const FS: &str = r#"#version 150
-precision highp float;
+const FS: &str = r#"
 in vec2 uv;
 in vec4 col;
+in vec3 at;
 out vec4 frag;
 uniform float ground;
 void main() {
@@ -62,7 +65,9 @@ void main() {
         float r = min(length(uv), 1.0);
         k = 0.6 * pow(1.0 - r, 3.0) + smoothstep(0.2, 0.03, r);
     }
-    frag = vec4(col.rgb * col.a * k, 1.0);
+    vec3 light = col.rgb * col.a * k;
+    // (the light of windows is laid on twice, that of lamps three times)
+    frag = vec4(ground > 0.5 ? through(light, at, ground > 1.5 ? 2.0 : 3.0) : light, 1.0);
 }
 "#;
 
@@ -102,7 +107,7 @@ impl Headlights {
         let paint = |from: BlendFactor| {
             Paint::new(
                 VS,
-                FS,
+                &["#version 150\nprecision highp float;\n", crate::streets::GLSL_THROUGH, FS].concat(),
                 MaterialParams {
                     pipeline_params: PipelineParams {
                         depth_test: Comparison::LessOrEqual,
@@ -111,12 +116,20 @@ impl Headlights {
                         color_blend: Some(BlendState::new(Equation::Add, from, BlendFactor::One)),
                         ..Default::default()
                     },
-                    uniforms: vec![UniformDesc::new("ground", UniformType::Float1)],
-                    textures: vec![],
+                    uniforms: vec![UniformDesc::new("ground", UniformType::Float1), UniformDesc::new("shadow_matrix", UniformType::Mat4)],
+                    textures: vec!["Shadow".into()],
                 },
             )
         };
         Ok(Self { glow: paint(BlendFactor::One)?, ground: paint(BlendFactor::Value(BlendValue::DestinationColor))? })
+    }
+
+    /// The shadows that the light on the ground has to fill.
+    pub fn set_shadows(&self, (shadows, view): (&Texture2D, Mat4)) {
+        for paint in [&self.glow, &self.ground] {
+            paint.set_uniform("shadow_matrix", view);
+            paint.set_texture("Shadow", shadows.clone());
+        }
     }
 
     /// A faint glow around the lenses of signals, for those they look at.
@@ -149,7 +162,7 @@ impl Headlights {
     pub fn draw_cars<'a>(
         &self,
         cars: impl Iterator<Item = (Mat4, &'a [Pane], f32, f32)>,
-        world: &World,
+        (world, beds): (&World, &Beds),
         camera: &Camera3D,
         light: [f32; 3],
         burns: [f32; 2],
@@ -166,7 +179,7 @@ impl Headlights {
                     // (how far it is to the next window on this side)
                     let same = panes.iter().filter(|q| q.out.dot(p.out) > 0.5).map(|q| (q.at - p.at).dot(Vec3::Z.cross(p.out)).abs());
                     let next = same.filter(|d| *d > 1.0).fold(f32::MAX, f32::min);
-                    beside(&mut mesh, at, (p, next), low, world, camera.position, Color::new(r, g, b, 0.68 * lit * burn));
+                    beside(&mut mesh, at, (p, next), low, (world, beds), camera.position, Color::new(r, g, b, 0.68 * lit * burn));
                 }
                 for _ in 0..2 {
                     draw_mesh(&mesh);
@@ -177,7 +190,7 @@ impl Headlights {
     }
 
     /// `strength`: 0 by day, 1 at night.
-    pub fn draw(&self, lamps: &[Lamp], world: &World, camera: &Camera3D, strength: f32) {
+    pub fn draw(&self, lamps: &[Lamp], (world, beds): (&World, &Beds), camera: &Camera3D, strength: f32) {
         if lamps.is_empty() || strength <= 0.0 {
             return;
         }
@@ -191,7 +204,7 @@ impl Headlights {
         gl_use_material(&self.ground);
         for l in &seen {
             // (what is there is at most doubled by one; the night leaves little of it)
-            let pool = pool(l, world, camera.position, light(l, l.kind.beam));
+            let pool = pool(l, (world, beds), camera.position, light(l, l.kind.beam));
             for _ in 0..3 {
                 draw_mesh(&pool);
             }
@@ -235,6 +248,54 @@ const BESIDE: f32 = 9000.0;
 /// The bed of track is flat so far from its middle, and ends so far from it.
 const BED: [f32; 2] = [38.0, 55.0];
 
+/// The beds of all tracks: light that falls beside a train lies on those next to it, not under them.
+#[derive(Default)]
+pub struct Beds {
+    /// The state of the track they were made for.
+    of: Option<u64>,
+    /// By squares of `CELL`: a point of a track and which way it goes there.
+    cells: std::collections::HashMap<[i32; 2], Vec<(Vec3, Vec2)>>,
+}
+
+impl Beds {
+    const CELL: f32 = 64.0;
+    /// How far apart the points are.
+    const STEP: f32 = 24.0;
+
+    fn cell(p: Vec2) -> [i32; 2] {
+        (p / Self::CELL).floor().as_ivec2().to_array()
+    }
+
+    pub fn update(&mut self, of: u64, net: &Network) {
+        if self.of.replace(of) == Some(of) {
+            return;
+        }
+        self.cells.clear();
+        for c in net.pieces.iter().map(|p| &p.curve) {
+            let n = (c.length / Self::STEP).ceil().max(1.0) as usize;
+            for t in (0..=n).map(|i| i as f32 / n as f32) {
+                let p = Vec3::from(c.point(t));
+                self.cells.entry(Self::cell(p.truncate())).or_default().push((p, Vec2::from_angle(c.heading(t))));
+            }
+        }
+    }
+
+    /// The height at a place: of the ground, or of a bed on it that is not far above `rails`, where the light comes from.
+    fn height(&self, world: &World, p: Vec2, rails: f32) -> f32 {
+        let ground = world.height_at(p.to_array());
+        let [x, y] = Self::cell(p);
+        let near = (-1..=1).flat_map(|i| (-1..=1).map(move |j| [x + i, y + j])).filter_map(|c| self.cells.get(&c)).flatten();
+        near.filter(|(q, _)| q.z < rails + 25.0)
+            .filter_map(|(q, way)| {
+                let d = p - q.truncate();
+                let aside = way.perp_dot(d).abs();
+                let slope = ((aside - BED[0]) / (BED[1] - BED[0])).clamp(0.0, 1.0);
+                (way.dot(d).abs() <= Self::STEP && slope < 1.0).then_some(q.z + (ground - q.z) * slope)
+            })
+            .fold(ground, f32::max)
+    }
+}
+
 /// How far something on rails at that height is inside of a tunnel, 0 to 1. In a cutting the ground is as low as
 /// the track.
 fn under(world: &World, at: Vec3, rails: f32) -> f32 {
@@ -243,14 +304,14 @@ fn under(world: &World, at: Vec3, rails: f32) -> f32 {
 
 /// The light of one window on the ground beside its car: as wide as the window at first, then wider. Where
 /// the light of the `next` window falls too, each gives its share only.
-fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, world: &World, eye: Vec3, color: Color) {
+fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, (world, beds): (&World, &Beds), eye: Vec3, color: Color) {
     const ALONG: u16 = 2;
     const AWAY: u16 = 7;
     let (middle, out) = (at.transform_point3(pane.at), at.transform_vector3(pane.out).normalize_or_zero());
     let half = pane.half * at.transform_vector3(Vec3::Z.cross(pane.out)).length();
     let along = Vec3::Z.cross(out).normalize_or_zero();
-    let ground_at = |p: Vec3| world.height_at(p.truncate().to_array()) + 3.0;
     let (rails, from) = (at.transform_point3(vec3(0.0, 0.0, low)).z, (middle - at.w_axis.truncate()).dot(out));
+    let ground_at = |p: Vec3| beds.height(world, p.truncate(), rails) + 3.0;
     // the lower the ground lies, the farther it goes, and the less is left of it
     let high = middle.z - ground_at(middle + out * 40.0);
     let left = (1.0 - (high - 80.0).max(0.0) / 70.0).clamp(0.0, 1.0) * (1.0 - under(world, at.w_axis.truncate(), rails));
@@ -280,7 +341,7 @@ fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, world
 }
 
 /// The light on the ground ahead, over hills and embankments.
-fn pool(l: &Lamp, world: &World, eye: Vec3, color: Color) -> Mesh {
+fn pool(l: &Lamp, (world, beds): (&World, &Beds), eye: Vec3, color: Color) -> Mesh {
     const ALONG: usize = 24;
     const ACROSS: usize = 12;
     let flat = l.ahead.truncate().normalize_or_zero();
@@ -292,7 +353,7 @@ fn pool(l: &Lamp, world: &World, eye: Vec3, color: Color) -> Mesh {
         for j in 0..=ACROSS {
             let s = j as f32 / ACROSS as f32 * 2.0 - 1.0;
             let p = l.at.truncate() + flat * (t * l.long * l.kind.reach) + side * (s * wide);
-            let ground = world.height_at(p.to_array()) + 3.0;
+            let ground = beds.height(world, p, l.rails) + 3.0;
             let track = l.rails + l.ahead.z * t * l.long * l.kind.reach + 3.0;
             let z = if (s * wide).abs() < l.long * 0.2 { ground.max(track) } else { ground };
             // the farther below the lamp, the less gets there, and nothing on the hill over a tunnel
