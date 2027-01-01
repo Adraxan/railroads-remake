@@ -140,7 +140,7 @@ and run from trains. Cattle and sheep call now and then. All models and sounds a
 
 - **Switch:** Options, tab "Style", "Animals"
 - **Code:** `animals.rs`, `animalsound.rs`, `period.rs`, `main.rs`, `render_model.rs`, `options.rs`
-- **Commits:** `5b1b0af`
+- **Commits:** `5b1b0af`, `d7406a4`
 - **More:** [animals.md](animals.md)
 
 More about the code: [How the lights and towns work](night.md)
