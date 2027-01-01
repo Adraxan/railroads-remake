@@ -84,6 +84,11 @@ impl Structures {
     /// type are drawn as one bridge that reaches as far as they all do.
     pub fn drawn(&self, spans: &[Span], join: bool) -> Vec<Drawn> {
         let mut out: Vec<(Drawn, f32)> = Vec::new();
+        // from one end to the other, so that none is met by two
+        let mut spans: Vec<&Span> = spans.iter().collect();
+        if join {
+            spans.sort_by(|a, b| a.start.total_cmp(&b.start));
+        }
         for s in spans {
             let end = s.start + self.span_len(s);
             let met = out
