@@ -20,13 +20,17 @@
 - Smoke from chimneys
 - Streets, pavements and trees in towns
 - Bigger city centers
-- Looks change with the year
+- Looks change with the year and the region
 
 | Berlin by day | The same street at night |
 |---|---|
 | ![Berlin by day](docs/images/mod/berlin-day.jpg) | ![Berlin at night](docs/images/mod/berlin-night.jpg) |
 
-![Trains at night](docs/images/mod/trains-night.jpg)
+| A town at night | A station at night |
+|---|---|
+| ![Erfurt at night](docs/images/mod/erfurt-night.jpg) | ![A station at night](docs/images/mod/station-night.jpg) |
+
+![An engine with its headlights on](docs/images/mod/engine-night.jpg)
 
 [More details](docs/night.md)
 
