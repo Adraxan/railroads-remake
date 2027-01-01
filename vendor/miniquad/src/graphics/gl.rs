@@ -537,6 +537,10 @@ const GL_DEPTH_STENCIL_ATTACHMENT: GLenum = 0x821A;
 const GL_MAX_SAMPLES: GLenum = 0x8D57;
 const GL_READ_FRAMEBUFFER_BINDING: GLenum = 0x8CAA;
 
+/// Without a window: leave the picture as it was drawn, so that the time is that of a window. It
+/// cannot be read then.
+pub static UNRESOLVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 // Offscreen default framebuffer for hidden windows so pixel ownership and readback work on every platform.
 struct HiddenTarget {
     draw_fb: GLuint,
@@ -1918,7 +1922,10 @@ impl RenderingBackend for GlContext {
                     }
                 }
             } else if let Some(target) = &self.hidden_target {
-                target.resolve();
+                // a window has nothing to do here: left out where time is taken
+                if !UNRESOLVED.load(std::sync::atomic::Ordering::Relaxed) {
+                    target.resolve();
+                }
             }
             self.bind_default_framebuffer();
             self.cache.bind_buffer(GL_ARRAY_BUFFER, 0, None);

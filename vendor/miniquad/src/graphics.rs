@@ -13,7 +13,7 @@ pub use gl::raw_gl;
 #[cfg(target_vendor = "apple")]
 mod metal;
 
-pub use gl::GlContext;
+pub use gl::{GlContext, UNRESOLVED};
 
 #[cfg(target_vendor = "apple")]
 pub use metal::MetalContext;

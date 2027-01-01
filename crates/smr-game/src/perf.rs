@@ -44,6 +44,9 @@ const FIRST: usize = 60;
 
 /// Measuring begins, or goes on with another game.
 pub fn start() {
+    // without a window the whole picture is smoothed after each thing drawn, which would be measured
+    let pictures = std::env::args().any(|a| a.ends_with("shot") || a.ends_with("shots") || a == "--script");
+    miniquad::graphics::UNRESOLVED.store(!pictures, std::sync::atomic::Ordering::Relaxed);
     MARKS.with(|m| {
         let mut m = m.borrow_mut();
         let m = m.get_or_insert_with(|| Marks { last: 0.0, stages: Vec::new(), frame: 0, now: Vec::new(), fresh: true });

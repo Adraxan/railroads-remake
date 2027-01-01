@@ -4357,7 +4357,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             screen_picture().export_png(path);
         }
         if headless::cli().stop_frame(args, shot.is_some()) == Some(frame) {
-            if shot.is_some() || headless::cli().shots.is_some() {
+            if shot.is_some() || headless::cli().shots.is_some() || perf::on() {
                 println!("{}", debug.frame_summary());
                 if let Some(t) = perf::table() {
                     println!("{t}");
