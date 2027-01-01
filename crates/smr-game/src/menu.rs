@@ -655,26 +655,31 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         }
         popmenu::show(tex);
         tips::show(mouse, tex);
-        match picked {
-            Some(0) => return Choice::Tutorial,
-            Some(1) => return Choice::SinglePlayer,
-            Some(2) => return Choice::LoadGame,
-            Some(4) => options_open = Some(opts.open()),
-            Some(5) => {
+        // by name: a number would go wrong with the next item put in between
+        match picked.map_or("", |i| ITEMS[i].0) {
+            "Tutorial" => return Choice::Tutorial,
+            "Single Player" => return Choice::SinglePlayer,
+            "Load Game" => return Choice::LoadGame,
+            "Options" => options_open = Some(opts.open()),
+            "Mods & Maps" => {
+                options_open = Some(opts.open());
+                crate::options::show_mods();
+            }
+            "Hall of Fame" => {
                 check = None;
                 *film = None;
                 crate::fame::hall(tex).await;
                 fresh = true;
                 continue;
             }
-            Some(6) => {
+            "Credits" => {
                 check = None;
                 *film = None;
                 crate::fame::credits(install, tex).await;
                 fresh = true;
                 continue;
             }
-            Some(8) => return Choice::Exit,
+            "Exit" => return Choice::Exit,
             _ => {}
         }
         frame += u32::from(seen);
@@ -699,6 +704,15 @@ mod tests {
         assert_eq!(choice("US_East", [false, true]), Layout { seed: 5, size: 2, cities: true, ..Layout::default() });
         let own = format!("{}a", maps::PREFIX);
         assert_eq!(choice(&own, [false; 2]), Layout { seed: 5, ..Layout::default() });
+    }
+
+    /// Every item this game has is answered under its own name.
+    #[test]
+    fn every_item_of_the_main_menu_opens_something() {
+        let source = include_str!("menu.rs");
+        for (name, _, there) in ITEMS {
+            assert_eq!(source.contains(&format!("            \"{name}\" =>")), there, "{name}");
+        }
     }
 
     #[test]
