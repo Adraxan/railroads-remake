@@ -41,5 +41,21 @@ Only in Extended (`next`):
 | New cars: which engine pulls them, how they are made | `steel.rs`, `freight.rs`, `bake.rs` |
 | Mods and custom maps | `files.rs`, `installers.rs`, `maps.rs`, [modding guide](docs/modding.md) |
 
+Only in this repository, the Visual Overhaul Mod (branch `ours`, built on `next` and on pull request 123 by Kevin Hallmark):
+
+| What | Files |
+|---|---|
+| Which lights and streets exist in which year and region | `period.rs` |
+| Light from windows, on streets, from street lamps | `panes.rs`, `streets.rs`, `lanterns.rs` |
+| Headlights, signals, light beside train cars | `headlights.rs`, `engine_lamps.rs` |
+| Streets and pavements, trees, chimney smoke | `paving.rs`, `avenues.rs`, `chimneys.rs` |
+| Dark report pages | `glass.rs` |
+| Time of day and weather, colours of the picture | `atmosphere.rs`, `clouds.rs`, `optics.rs`, `optics.glsl` |
+
+- The mod only changes the picture, never the rules, the simulation or the saves.
+- Every addition belongs to a switch under Options → Style: `grand` (Detailed Towns), `lamps` (Lights at Night) or `glass` (Dark Report Pages).
+- Everything added fits the year and the region. The rules for that go into `period.rs`.
+- [How the lights and towns work](docs/night.md) explains the parts, [Each change on its own](docs/pieces.md) lists what can be taken over.
+
 `cargo run --release --bin smr-check` plays every scenario without a window and reports what breaks. It needs the original game.
 `vendor/` has two libraries with our changes. `Cargo.toml` says why.
