@@ -3648,7 +3648,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             meshes.push(oriented_box(mid + side * 95.0 + Vec3::Z * 38.0, h, 118.0, 62.0, 6.0, Color::from_rgba(70, 60, 55, 255)));
         }
         if let Some(m) = models.as_mut() {
-            m.stands.update(&mut m.cache, &m.assets, &mut game, &stand, &mut m.fx, matrix, lived);
+            let houses = opts.grand.then_some(&town_plots.1[..]);
+            m.stands.update(&mut m.cache, &m.assets, &mut game, &stand, houses, &mut m.fx, matrix, lived);
             // the trees of the towns, which keep off the stations
             if !(opts.grand && trees > 0) {
                 if m.avenues.1.is_some() {

@@ -261,7 +261,7 @@ impl Curve {
 
     /// A ball that all of it is in: its middle and how far that reaches. No point of a line is further
     /// from the middle between its ends than half of its length.
-    fn around(&self) -> ([f32; 3], f32) {
+    pub(crate) fn around(&self) -> ([f32; 3], f32) {
         let (a, b) = (self.point(0.0), self.point(1.0));
         let middle = [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
         let up = self.profile.iter().map(|z| (z - middle[2]).abs()).fold((a[2] - middle[2]).abs(), f32::max);
