@@ -160,6 +160,9 @@ pub struct Train {
     /// On its owner's review list (rivals only).
     #[serde(default)]
     pub review: bool,
+    /// Since when it is on that list.
+    #[serde(default)]
+    pub review_from: u64,
     /// Over 3 years old it once had more loads waiting than it can have cars (of
     /// 1.1, rivals only): from Mogul on such a train may get a newer engine.
     #[serde(default)]
@@ -532,6 +535,7 @@ impl Train {
             stuck: 0,
             reviewed: 0,
             review: false,
+            review_from: 0,
             chooses: false,
             full: false,
             replanned: false,
@@ -916,6 +920,11 @@ impl Train {
         } else {
             self.engine.front
         }
+    }
+
+    /// Whether it has just arrived, where it is, and how many cars it has: what writes it into its blocks anew.
+    pub fn place(&self) -> (bool, f32, usize) {
+        (self.arrived, self.dist, self.cars.len())
     }
 
     /// It has come to its stop when it still stands where it is to halt (looked at a step
