@@ -27,15 +27,14 @@
 ## What the mod changes
 
 - Day/night cycle (by Kevin Hallmark)
-- Warm evenings, pale mornings
 - Street lamps and glowing signals
 - Headlights on every engine (lamp positions by Kevin Hallmark)
 - Lights on train cars and windows
 - Smoke from chimneys
 - Streets, pavements and trees in towns
 - Bigger city centers
-- Looks change with the year and the region
-- Herds, bears and wolves in the countryside, cattle and sheep you can hear
+- Looks that change based on region and the current year
+- Animals in the countryside, with sounds
 
 | Streets and smoke by day | The night |
 |---|---|
