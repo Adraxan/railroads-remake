@@ -1,6 +1,7 @@
 //! What gave light in which year: the lamps of the trains and the windows of the towns. The years
 //! and what is known of them: `docs/night.md`.
 
+use smr_game::animals::Fauna;
 use smr_game::paving::Laid;
 
 /// The lamps an engine has in front.
@@ -161,6 +162,35 @@ impl Region {
         let most = TOWNS.iter().find(|t| 2 * towns.clone().filter(|n| n.starts_with(t.0)).count() > all);
         most.map_or(if europe { Self::Europe } else { Self::America }, |t| t.1)
     }
+}
+
+/// How many animals there are, as parts of the most there ever were, and how many of the herds are sheep.
+/// Wolves and bears went as the land was settled; what is known of it is in `docs/animals.md`.
+pub fn animals(year: i32, region: Region) -> Fauna {
+    use Region::*;
+    let between = |all: &[(i32, f32)]| {
+        let k = all.iter().position(|y| y.0 > year).unwrap_or(all.len());
+        match (k.checked_sub(1).map(|k| all[k]), all.get(k)) {
+            (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (year - a.0) as f32 / (b.0 - a.0) as f32,
+            _ => all[k.min(all.len() - 1)].1,
+        }
+    };
+    const NONE: &[(i32, f32)] = &[(0, 0.0)];
+    let (wolves, bears, sheep): (&[_], &[_], f32) = match region {
+        // none since long before
+        Britain => (NONE, NONE, 0.65),
+        France => (&[(1830, 0.6), (1880, 0.25), (1930, 0.0)], NONE, 0.4),
+        // the last bear 1835, the last wolf 1904
+        Germany => (&[(1830, 0.35), (1850, 0.1), (1904, 0.0)], NONE, 0.35),
+        Europe => (&[(1830, 0.5), (1900, 0.1), (1930, 0.0)], &[(1830, 0.1), (1870, 0.0)], 0.4),
+        Balkans => (&[(1830, 0.9), (1950, 0.5)], &[(1830, 0.7), (1950, 0.4)], 0.7),
+        Northeast => (&[(1830, 0.5), (1890, 0.0)], &[(1830, 0.7), (1900, 0.3)], 0.3),
+        Midwest => (&[(1830, 1.0), (1900, 0.3), (1950, 0.0)], &[(1830, 0.5), (1880, 0.15)], 0.15),
+        Northwest => (&[(1830, 1.0), (1900, 0.5), (1935, 0.0)], &[(1830, 1.0), (1920, 0.6)], 0.25),
+        Southwest => (&[(1830, 0.8), (1900, 0.3), (1950, 0.0)], &[(1830, 0.6), (1925, 0.3)], 0.25),
+        America => (&[(1830, 0.9), (1900, 0.3), (1940, 0.0)], &[(1830, 0.8), (1920, 0.4)], 0.25),
+    };
+    Fauna { wolves: between(wolves), bears: between(bears), sheep }
 }
 
 /// Stone and pavements begin in the middle of the large towns. Europe has them early, and keeps the

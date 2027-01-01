@@ -62,7 +62,7 @@ fn key(name: &str) -> Option<KeyCode> {
 }
 
 /// The city or industry `name`, the N-th from the player's first station for `*N`, the middle of train N for `#N`, an
-/// industry of the N-th kind in the country for `&N`, or a point between two of these.
+/// industry of the N-th kind in the country for `&N`, a point of the map for `~X,Y`, or a point between two of these.
 pub fn place(game: &smr_game::game::Game, name: &str) -> Option<[f32; 3]> {
     // on the way from one to another: `A > B > 0.3`
     if let Some((from, rest)) = name.split_once(" > ") {
@@ -104,6 +104,10 @@ pub fn place(game: &smr_game::game::Game, name: &str) -> Option<[f32; 3]> {
 }
 
 fn on_land(game: &smr_game::game::Game, name: &str) -> Option<[f32; 2]> {
+    // `~1200,-300`: a point of the map
+    if let Some((x, y)) = name.strip_prefix('~').and_then(|p| p.split_once(',')) {
+        return Some([x.parse().ok()?, y.parse().ok()?]);
+    }
     if let Some(n) = name.strip_prefix('&') {
         let mut kinds: Vec<&smr_game::industries::Industry> = Vec::new();
         for i in game.world.industries.iter().filter(|i| i.city.is_none()) {

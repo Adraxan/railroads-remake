@@ -14,6 +14,7 @@ it over. In the pictures, before is on the left and after is on the right. All s
 | [Evening and morning light](#evening-and-morning-light) | addition | list of commits | pull request 123, Lights at night |
 | [Detailed towns](#detailed-towns) | addition | list of commits | pull request 123 |
 | [Station footbridges](#station-footbridges) | addition | list of commits | Detailed towns |
+| [Animals](#animals) | addition | list of commits | Detailed towns |
 
 `main` and `next` are the branches of [railroads-re](https://github.com/gluchy1/railroads-remake).
 [Pull request 123](https://github.com/gluchy1/railroads-remake/pull/123) is the day/night cycle by Kevin Hallmark.
@@ -129,5 +130,16 @@ building is drawn beside the track, and up to three houses are left out of the p
 - **Switch:** Options → Style → Detailed Towns
 - **Changes:** `stands.rs`, `actors.rs`, `model.rs`, `main.rs`
 - **Commits:** `e7a86d3`, `2575cb8`, `e487bf9`
+
+## Animals
+
+**Before:** no animals except at the farms and in the tutorial.
+
+**After:** cattle and sheep graze around the towns. Wolves and bears live at the edges of the woods, as far as they did in that year and region,
+and run from trains. All models are the game's own.
+
+- **Switch:** Options, tab "Style", "Animals"
+- **Code:** `animals.rs`, `period.rs`, `main.rs`, `render_model.rs`, `options.rs`
+- **More:** [animals.md](animals.md)
 
 More about the code: [How the lights and towns work](night.md)

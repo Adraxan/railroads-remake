@@ -41,6 +41,8 @@ pub struct Options {
     pub lamps: bool,
     /// Towns have streets and show how large they are.
     pub grand: bool,
+    /// Herds on the meadows, wolves and bears by the woods.
+    pub animals: bool,
     /// The report pages are smoked glass over the map.
     pub glass: bool,
     pub anisotropy: u8,
@@ -126,6 +128,7 @@ impl Default for Options {
             intensity: 0.65,
             lamps: true,
             grand: false,
+            animals: false,
             glass: false,
             anisotropy: 1,
             mirror_quality: 0,
@@ -220,7 +223,7 @@ impl Options {
     /// What a player who starts this version for the first time has: the mod is to be seen. The daily check
     /// would tell of versions of the original project, so it is off.
     fn first() -> Self {
-        Self { grand: true, glass: true, lamps: true, daylight: 5, check_updates: false, ..Self::default() }
+        Self { grand: true, animals: true, glass: true, lamps: true, daylight: 5, check_updates: false, ..Self::default() }
     }
 
     /// What a file from before the original's defaults has at ours becomes the original's.
@@ -661,6 +664,11 @@ const SECTIONS: [Section; 10] = [
                 "Lights at Night",
                 "Windows, streets, trains and signals light up after sunset, as bright as in that year. Choose the Time of Day under Atmosphere.",
                 |o| &mut o.lamps,
+            ),
+            Row::Check(
+                "Animals",
+                "Cattle and sheep graze around the towns. Wolves and bears live by the woods where they did in that year, and run from trains.",
+                |o| &mut o.animals,
             ),
             Row::Check("Dark Report Pages", "Reports are dark glass instead of light paper, and the map can be seen behind them.", |o| {
                 &mut o.glass
