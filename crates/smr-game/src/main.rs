@@ -3907,6 +3907,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let pointer = mouse;
         let mouse = if on_paint { vec2(-1.0, -1.0) } else { mouse };
         perf::mark("effects");
+        script::seen();
         // the place under the mouse, and the one chosen: a panel is open for it
         let focus = pointed.map(|p| p.0);
         let chosen = place.or(selected.and_then(|s| game.station_producers(s).first().copied()));

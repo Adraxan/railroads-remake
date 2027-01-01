@@ -304,6 +304,8 @@ float rough(vec2 p) {
         dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7)), dot(i + vec2(1.0), vec2(127.1, 311.7)))) * 43758.5453);
     return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
 }
+// how much of this spot is the square's stone, which takes neither the meadow's tint nor its bumps
+float hewn = 0.0;
 vec3 streets(vec3 c) {
     vec4 s = texture2D(Streets, wpos.xy * paved.x + 0.5);
     if (s.r < 0.01) return c;
@@ -343,19 +345,27 @@ vec3 streets(vec3 c) {
     vec3 flags = vec3(0.285, 0.24, 0.17) * mix(1.0, grain, 0.35) * (0.9 + 0.2 * fine);
     vec3 there = mix(road, flags, walk);
     there = mix(there, vec3(0.3, 0.28, 0.245), 0.8 * kerb);
-    // slabs on the square around a landmark
-    vec2 slab = wpos.xy / 21.0;
+    // a wider pavement of granite slabs around a landmark, about a metre each, worn and with grass in
+    // the joints, and a kerb as the houses have
+    vec2 slab = wpos.xy / vec2(13.0, 9.0);
     slab.x += 0.5 * mod(floor(slab.y), 2.0);
     vec2 joint = abs(fract(slab) - 0.5);
-    float seam = smoothstep(0.44, 0.49, max(joint.x, joint.y)) * (1.0 - smoothstep(0.1, 0.35, length(fwidth(wpos.xy)) / 21.0));
+    float close = 1.0 - smoothstep(0.12, 0.4, length(fwidth(wpos.xy)) / 9.0);
+    float seam = smoothstep(0.42, 0.48, max(joint.x, joint.y));
     float tone = fract(sin(dot(floor(slab), vec2(12.99, 78.23))) * 43758.5);
-    vec3 plaza = flags * (0.86 + 0.16 * tone) * (1.0 - 0.4 * seam);
-    float square = smoothstep(0.35, 0.6, s.a + 0.12 * (patchy - 0.5));
-    there = mix(there, plaza, square * smoothstep(0.3, 0.7, paved.z));
+    float worn = rough(wpos.xy / 90.0) * 0.6 + patchy * 0.4;
+    vec3 plaza = vec3(0.259, 0.231, 0.183) * mix(1.0, grain, 0.27) * (0.87 + 0.26 * worn);
+    plaza *= mix(1.0, (0.9 + 0.2 * tone) * (1.0 - 0.28 * seam), close);
+    plaza = mix(plaza, c, 0.21 * seam * close + 0.18 * smoothstep(0.5, 0.8, worn));
+    float end = s.a + 0.02 * (fine - 0.5);
+    plaza = mix(vec3(0.3, 0.28, 0.245), plaza, smoothstep(0.52, 0.55, end));
+    float square = smoothstep(0.48, 0.5, end) * smoothstep(0.3, 0.7, paved.z);
+    there = mix(there, plaza, square);
     // the town ends in its own ground, not with an edge; the larger, the farther
     float reach = mix(24.0, 110.0, s.b * s.b);
     float ends = 1.0 - smoothstep(0.8 * reach, 1.3 * reach, d + 0.3 * reach * (patchy - 0.5));
-    return mix(c, there, 0.92 * max(ends, square) * smoothstep(0.35, 0.75, s.r + 0.2 * (fine - 0.5)));
+    hewn = square * smoothstep(0.2, 0.3, s.r);
+    return mix(c, there, max(hewn, 0.92 * ends * smoothstep(0.35, 0.75, s.r + 0.2 * (fine - 0.5))));
 }
 vec2 proj(float m) {
     if (m < 0.5) return vec2(wpos.x, -wpos.y) * scale;
@@ -431,7 +441,7 @@ void main() {
     // the bed under water has no bumps (`TerrainWaterShaderPS20`)
     vec2 bump = vec2(0.5);
 #if QUALITY > 1
-    if (acc.a > 0.0001 && wpos.z > 585.6) bump = bumps / total;
+    if (acc.a > 0.0001 && wpos.z > 585.6) bump = mix(bumps / total, vec2(0.5), 0.6 * hewn);
 #endif
     c *= light(bump);
 #else
@@ -446,6 +456,7 @@ void main() {
         c *= s.rgb;
     }
     vec3 tint = texture2D(Tint, vec2(clamp(map_uv.x, 0.001, 0.999) * 601.0 / 857.0, map_uv.y)).rgb;
+    tint = mix(tint, vec3(dot(tint, vec3(0.3, 0.59, 0.11))), 0.6 * hewn);
     c *= tint * tint;
     // the bed seen through the water (TerrainDepthColor): WATER_HEIGHT 48.8 * 12, MAX_WATER_DEPTH 500
     float depth = clamp((585.6 - wpos.z) / sqrt(max(normalize(cam - wpos).z, 0.01)) / 500.0, 0.0, 1.0);

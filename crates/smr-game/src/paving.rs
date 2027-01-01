@@ -14,8 +14,8 @@ pub const FAR: f32 = 160.0;
 const IN: f32 = 20.0;
 /// Houses nearer to each other than about three of these share one pavement.
 const JOIN: f32 = 7.0;
-/// How far the square around a landmark goes: whole, and to its end.
-const SQUARE: [f32; 2] = [250.0, 340.0];
+/// How wide the pavement around a landmark is; that of a house is a third of it.
+const AROUND: f32 = 20.0;
 
 /// The ground a house stands on: its corners, one after another.
 pub type Plot = [Vec2; 4];
@@ -139,20 +139,26 @@ impl Paving {
                         }
                     }
                 }
+                // (a village has no such place)
+                let mark = |k: usize| {
+                    let at = Vec2::from((*squares.get(k)?)?);
+                    let middle = |p: &Plot| (p[0] + p[2]) * 0.5;
+                    let near = |a: &&Plot, b: &&Plot| middle(a).distance_squared(at).total_cmp(&middle(b).distance_squared(at));
+                    towns[k].iter().min_by(near).filter(|_| whole[k].as_ref().is_some_and(|t| t.size > 0.45)).copied()
+                };
+                let marks: Vec<Option<Plot>> = (0..towns.len()).map(mark).collect();
                 let mut bytes = Vec::with_capacity(wide * tall * 4);
                 for (k, d) in near.iter().enumerate() {
                     let p = from + (vec2((k % wide) as f32, (k / wide) as f32) + 0.5) * self.dot;
-                    let on = if *d < FAR { free(world, p) } else { 0.0 };
                     let (size, middle, reach) = whole[of[k]].as_ref().map_or((0.0, p, 1.0), |t| (t.size * 255.0, t.middle, t.reach));
-                    let square = squares.get(of[k]).copied().flatten();
+                    // half of it at the end of its pavement
+                    let square = marks[of[k]].map_or(0.0, |plot| (1.0 - 0.5 * outside(&plot, p) / AROUND).clamp(0.0, 1.0) * 255.0);
+                    let on = if *d < FAR { free(world, p) } else { 0.0 };
                     bytes.extend([
                         (on * 255.0) as u8,
                         ((d + IN) / (FAR + IN) * 255.0) as u8,
                         (size * (1.0 - 0.6 * (p.distance(middle) / reach).min(1.0).powi(2))) as u8,
-                        (square.map_or(0.0, |s| {
-                            let [whole, end] = SQUARE;
-                            ((end - p.distance(s.into())) / (end - whole)).clamp(0.0, 1.0) * size
-                        })) as u8,
+                        square as u8,
                     ]);
                 }
                 let image = Image { bytes, width: wide as u16, height: tall as u16 };
@@ -217,22 +223,25 @@ fn free(world: &World, p: Vec2) -> f32 {
     top * (1.0 - fy) + low * fy
 }
 
+/// How far a place is from the walls of a house; less than nothing inside.
+fn outside(plot: &Plot, p: Vec2) -> f32 {
+    let (along, up) = (plot[1] - plot[0], plot[3] - plot[0]);
+    let p = p - plot[0];
+    let (u, v) = (p.dot(along.normalize_or_zero()), p.dot(up.normalize_or_zero()));
+    let (u, v) = ((-u).max(u - along.length()), (-v).max(v - up.length()));
+    vec2(u.max(0.0), v.max(0.0)).length() + u.max(v).min(0.0)
+}
+
 /// How far it is from each dot to the next house, up to `FAR`; less than nothing inside of one. The
 /// ways to several houses melt into one, so that a row of them has one straight pavement.
 fn distances(plots: &[Plot], from: Vec2, wide: usize, tall: usize, dot: f32) -> Vec<f32> {
     let mut near = vec![0.0f32; wide * tall];
     for plot in plots {
-        let (a, along, up) = (plot[0], plot[1] - plot[0], plot[3] - plot[0]);
-        let (long, high) = (along.length(), up.length());
-        let (along, up) = (along.normalize_or_zero(), up.normalize_or_zero());
         let low = ((plot.iter().copied().reduce(Vec2::min).unwrap() - FAR - from) / dot).max(Vec2::ZERO);
         let top = ((plot.iter().copied().reduce(Vec2::max).unwrap() + FAR - from) / dot).ceil().max(Vec2::ZERO);
         for y in low.y as usize..(top.y as usize).min(tall) {
             for x in low.x as usize..(top.x as usize).min(wide) {
-                let p = from + (vec2(x as f32, y as f32) + 0.5) * dot - a;
-                let (u, v) = (p.dot(along), p.dot(up));
-                let (u, v) = ((-u).max(u - long), (-v).max(v - high));
-                let d = vec2(u.max(0.0), v.max(0.0)).length() + u.max(v).min(0.0);
+                let d = outside(plot, from + (vec2(x as f32, y as f32) + 0.5) * dot);
                 near[y * wide + x] += (-d.max(-IN) / JOIN).exp();
             }
         }

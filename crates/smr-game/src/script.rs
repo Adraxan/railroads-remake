@@ -1,7 +1,7 @@
 //! `--script FILE`: the player's hand for checks, through the menus, the windows and every game of
 //! the run. The file has a line for each thing to do in turn: `wait SECONDS`, `frames N`, `game`
 //! (until one goes on), `move X Y`, `click X Y`, `double X Y`, `down X Y`, `up X Y`, `key K` (as
-//! in `--keys`; also `Enter`, `Escape`, the arrows, `Delete`), `type TEXT` (in place of what the line had), `wheel N`, `shot FILE.png`, `quit`.
+//! in `--keys`; also `Enter`, `Escape`, the arrows, `Delete`), `type TEXT` (in place of what the line had), `wheel N`, `shot FILE.png`, `view FILE.png` (the same without names, panels and buttons), `quit`.
 //! On the map: `go DISTANCE NAME` (the camera over a city or an industry), `look DISTANCE HEADING TILT NAME` (the same from any side, in degrees), `at X Y NAME` (that far
 //! from it; `@` in place of X Y is there from then on), `dot N` (the same for the N-th station on the
 //! routing screen). `*N` for a name is the N-th nearest city to the player's first station, `#N` the
@@ -32,6 +32,8 @@ struct Script {
     frames: u32,
     /// The picture this frame is for, and what is typed in it.
     shot: Option<String>,
+    /// The same without the names, panels and buttons.
+    view: Option<String>,
     typed: String,
 }
 
@@ -94,6 +96,14 @@ fn on_land(game: &smr_game::game::Game, name: &str) -> Option<[f32; 2]> {
     let mut all: Vec<[f32; 2]> = game.world.cities.iter().map(|c| c.pos).collect();
     all.sort_by_key(|p| (p[0] - home[0]).hypot(p[1] - home[1]) as i32);
     all.get(n.parse::<usize>().ok()?).copied()
+}
+
+/// The world is drawn, and nothing over it yet.
+pub fn seen() {
+    if let Some(file) = SCRIPT.with_borrow_mut(|s| s.view.take()) {
+        unsafe { macroquad::window::get_internal_gl() }.flush();
+        crate::screen_picture().export_png(&file);
+    }
 }
 
 /// The frame is drawn.
@@ -172,6 +182,7 @@ impl Script {
         let Some(line) = self.lines.pop_front() else {
             if crate::headless::on()
                 && self.shot.is_none()
+                && self.view.is_none()
                 && crate::headless::cli().shots.is_none()
                 && crate::headless::cli().frames.is_none()
             {
@@ -217,6 +228,7 @@ impl Script {
                 self.frames = 2;
             }
             "shot" => self.shot = Some(rest.into()),
+            "view" => self.view = Some(rest.into()),
             "quit" => crate::headless::exit(0),
             _ => panic!("script: {line}"),
         }
