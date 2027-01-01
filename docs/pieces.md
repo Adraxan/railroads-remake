@@ -136,10 +136,10 @@ building is drawn beside the track, and up to three houses are left out of the p
 **Before:** no animals except at the farms and in the tutorial.
 
 **After:** cattle and sheep graze around the towns. Wolves and bears live at the edges of the woods, as far as they did in that year and region,
-and run from trains. All models are the game's own.
+and run from trains. Cattle and sheep call now and then. All models and sounds are the game's own.
 
 - **Switch:** Options, tab "Style", "Animals"
-- **Code:** `animals.rs`, `period.rs`, `main.rs`, `render_model.rs`, `options.rs`
+- **Code:** `animals.rs`, `animalsound.rs`, `period.rs`, `main.rs`, `render_model.rs`, `options.rs`
 - **Commits:** `5b1b0af`
 - **More:** [animals.md](animals.md)
 

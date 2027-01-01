@@ -17,6 +17,14 @@ Herds of cattle and sheep graze around the towns. Wolves and bears live at the e
 
 Animals in the way of a new track disappear.
 
+## Sounds
+
+- Cattle and sheep call now and then, with the game's own quiet sounds from its farms. Nothing new was recorded.
+- A call comes from a real animal of the herd: left, right, near or far. From high up it is quieter, from 1,700 units on it is silent.
+- A whole herd calls every 7 to 19 seconds. Few animals call up to three times less often, at night all call four times less often.
+- **Switch:** the same as the animals. **Loudness:** the slider for sound effects.
+- **Code:** `animalsound.rs`. `SMR_ANIMALS=1` prints each call.
+
 ## The models
 
 All four are the game's own models. The game has cattle and sheep only in groups of three at its farms; here each of the three stands by
@@ -45,7 +53,7 @@ Sources: [USGS on wolves](https://www.usgs.gov/publications/extermination-and-re
 
 ## Known limits
 
-- The animals make no sounds yet.
+- Wolves and bears are silent: the game has no sounds of them.
 - Cattle and sheep do not walk: the game has no such movement for them.
 - There are no birds, deer, horses or bison yet: the game has no models for them.
 - Start the game with `SMR_ANIMALS=1` to print the place of every animal to the log.

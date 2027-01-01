@@ -1,6 +1,7 @@
 // a program with a window, not one with a console
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod animalsound;
 mod atmosphere;
 mod engine_lamps;
 mod finder;
@@ -1636,9 +1637,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // sounds (not for scripted screenshots)
     let mut ambience = sound::Ambience::new(install);
     let mut train_sounds = trainsound::TrainSounds::new(install);
+    let mut animal_sounds = animalsound::AnimalSounds::default();
     let mut sfx = (!headless::on() && args.iter().all(|a| a != "--screenshot")).then(|| {
         let plain = sound::SCRIPTS.iter().map(|s| s.to_string());
-        sound::Sfx::load(install, plain.chain(ambience.scripts()).chain(train_sounds.scripts()).collect())
+        sound::Sfx::load(
+            install,
+            plain.chain(ambience.scripts()).chain(train_sounds.scripts()).chain(animalsound::AnimalSounds::scripts()).collect(),
+        )
     });
     let mut music = if sfx.is_some() { Some(sound::Music::new(install)) } else { None };
     let mut heard = (game.players[0].ledger.len(), false, 0i64, game.players[0].delivered.iter().sum::<u32>());
@@ -2845,6 +2850,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 train_sounds.call(sfx, &script, at, &ears);
             }
             train_sounds.tick(sfx, &game, matrix, &ears, get_frame_time());
+            let herds = models.as_ref().map(|m| &m.animals);
+            let near = |sort, at, reach| herds.into_iter().flat_map(move |a| a.near(sort, at, reach));
+            animal_sounds.tick(sfx, &ears, (world, atmosphere.night()), near, get_frame_time());
         }
         if !held && let Some(m) = models.as_mut() {
             m.settle(&mut game, lived);
@@ -4287,6 +4295,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let closing = !others && !monkey::on() && quit::take();
         if others || closing {
             train_sounds.hold();
+            animal_sounds.hold();
             // A button held through a window does not turn the view or lay track.
             drag = None;
             lay = Lay::default();

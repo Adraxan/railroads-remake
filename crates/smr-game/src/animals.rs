@@ -430,6 +430,12 @@ impl Animals {
         eprintln!("animals: {cows} cattle, {sheep} sheep, {wolves} wolves, {bears} bears, {:?}", start.elapsed());
     }
 
+    /// Where those of a sort stand that are so near to a place.
+    pub fn near(&self, sort: Sort, at: Vec3, reach: f32) -> impl Iterator<Item = Vec3> + '_ {
+        let all = self.all.iter().filter(move |b| b.sort == sort && !b.gone);
+        all.map(|b| b.actor.root.transform_point3(b.foot)).filter(move |p| p.distance_squared(at) < reach * reach)
+    }
+
     /// Those in the way of track are gone. `track`: a number that stands for it, and points along it.
     pub fn clear_way(&mut self, track: u64, points: impl FnOnce() -> Vec<Vec2>) {
         if self.track.replace(track) == Some(track) {
