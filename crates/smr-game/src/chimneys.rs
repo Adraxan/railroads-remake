@@ -112,7 +112,8 @@ fn chance(at: Vec3, which: u32) -> f32 {
 }
 
 /// The mouths of the chimneys of a model: the tops of small stacks of corners, high up, with
-/// nothing above them. A spire ends in a point, and a tower has its tip above.
+/// nothing above them. A spire ends in a point, and a tower has its tip above. The roofs of dormer
+/// windows are lower down, and what is thin and has four sides is a mast.
 fn chimneys(points: &[Vec3]) -> Vec<Vec3> {
     let around = |(low, high): (Vec3, Vec3), p: &Vec3| (low.min(*p), high.max(*p));
     let nothing = (Vec3::INFINITY, Vec3::NEG_INFINITY);
@@ -120,7 +121,7 @@ fn chimneys(points: &[Vec3]) -> Vec<Vec3> {
     let wide = (high - low).truncate().max_element();
     let tall = high.z - low.z;
     // the corners of the upper part, the highest first
-    let mut left: Vec<Vec3> = points.iter().copied().filter(|p| p.z > low.z + 0.7 * tall).collect();
+    let mut left: Vec<Vec3> = points.iter().copied().filter(|p| p.z > low.z + 0.85 * tall).collect();
     left.sort_by(|a, b| a.z.total_cmp(&b.z));
     let mut found = Vec::new();
     while let Some(top) = left.pop() {
@@ -144,7 +145,8 @@ fn chimneys(points: &[Vec3]) -> Vec<Vec3> {
         corners.sort_unstable();
         corners.dedup();
         let above = |p: &Vec3| p.z > top.z + 0.006 * tall && p.x > a.x - 1.0 && p.y > a.y - 1.0 && p.x < b.x + 1.0 && p.y < b.y + 1.0;
-        if corners.len() >= 4 && size.min_element() > 0.018 * wide && size.max_element() < 0.2 * wide && !points.iter().any(above) {
+        let thin = if corners.len() < 7 { 0.04 } else { 0.018 };
+        if corners.len() >= 4 && size.min_element() > thin * wide && size.max_element() < 0.2 * wide && !points.iter().any(above) {
             found.push(((a + b) * 0.5).truncate().extend(top.z));
         }
     }
@@ -331,7 +333,11 @@ mod tests {
         assert_eq!(chimneys(&house), [vec3(20.0, 15.0, 130.0)]);
         // a turret with a point on it
         house.extend(block(vec3(-30.0, -30.0, 110.0), vec3(8.0, 8.0, 20.0)));
-        house.push(vec3(-30.0, -30.0, 160.0));
+        house.push(vec3(-30.0, -30.0, 145.0));
+        assert_eq!(chimneys(&house), [vec3(20.0, 15.0, 130.0)]);
+        // the flat roof of a dormer window, and a mast
+        house.extend(block(vec3(30.0, -30.0, 95.0), vec3(6.0, 6.0, 10.0)));
+        house.extend(block(vec3(0.0, 30.0, 120.0), vec3(1.2, 1.2, 20.0)));
         assert_eq!(chimneys(&house), [vec3(20.0, 15.0, 130.0)]);
     }
 
