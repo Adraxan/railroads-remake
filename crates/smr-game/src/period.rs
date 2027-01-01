@@ -24,16 +24,16 @@ pub fn lamps(built: i32, now: i32, europe: bool) -> Lamps {
     const THREE: &[(f32, f32, f32)] = &[(-0.55, 0.24, 0.6), (0.55, 0.24, 0.6), (0.0, 0.72, 0.6)];
     const LANTERN: &[(f32, f32, f32)] = &[(0.0, 0.3, 0.4)];
     const ONE: &[(f32, f32, f32)] = &[(0.0, 0.7, 0.9)];
-    let (oil, electric, sealed) = ([1.0, 0.62, 0.28], [1.0, 0.84, 0.6], [1.0, 0.93, 0.8]);
+    let (oil, electric, sealed) = ([1.0, 0.71, 0.38], [1.0, 0.84, 0.6], [1.0, 0.93, 0.8]);
     let year = built.max(now - KEPT);
     let (color, glow, beam, reach, at) = match (year, europe) {
-        (..1840, _) => (oil, 0.55, 0.14, 1.0, LANTERN),
+        (..1840, _) => (oil, 0.75, 0.26, 1.2, LANTERN),
         // signals to be seen by, that hardly light the track
-        (..1920, true) => (oil, 0.8, 0.27, 1.8, BEAM),
-        (..1957, true) => (electric, 0.85, 0.4, 2.2, BEAM),
+        (..1920, true) => (oil, 1.0, 0.44, 2.0, BEAM),
+        (..1957, true) => (electric, 1.0, 0.55, 2.4, BEAM),
         (_, true) => (sealed, 1.0, 0.75, 3.4, THREE),
         // one large lamp with a mirror, to see by
-        (..1905, false) => (oil, 0.85, 0.42, 2.4, ONE),
+        (..1905, false) => (oil, 1.0, 0.55, 2.4, ONE),
         (..1935, false) => (electric, 1.0, 0.7, 3.4, ONE),
         (_, false) => (sealed, 1.0, 0.85, 4.2, ONE),
     };
@@ -151,8 +151,8 @@ pub fn burns(year: i32) -> [f32; 2] {
 /// on, electric after 1900.
 pub fn cars(year: i32) -> [f32; 3] {
     const YEARS: [(i32, [f32; 3]); 6] = [
-        (1830, [0.72, 0.43, 0.16]),
-        (1870, [0.82, 0.52, 0.22]),
+        (1830, [0.4, 0.23, 0.08]),
+        (1870, [0.55, 0.34, 0.14]),
         (1890, [0.9, 0.59, 0.27]),
         (1910, [0.96, 0.67, 0.35]),
         (1935, [1.02, 0.74, 0.48]),

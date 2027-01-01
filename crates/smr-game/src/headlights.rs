@@ -283,7 +283,8 @@ impl Beds {
     }
 
     /// The height at a place: of the ground, or of a bed on it that is not far above `rails`, where the light comes from.
-    fn height(&self, world: &World, p: Vec2, rails: f32) -> f32 {
+    /// Beds count as `wider` by so much to each side.
+    fn height(&self, world: &World, p: Vec2, rails: f32, wider: f32) -> f32 {
         let ground = world.height_at(p.to_array());
         let [x, y] = Self::cell(p);
         let near = (-1..=1).flat_map(|i| (-1..=1).map(move |j| [x + i, y + j])).filter_map(|c| self.cells.get(&c)).flatten();
@@ -291,7 +292,7 @@ impl Beds {
             .filter_map(|(q, way)| {
                 let d = p - q.truncate();
                 let aside = way.perp_dot(d).abs();
-                let slope = ((aside - BED[0]) / (BED[1] - BED[0])).clamp(0.0, 1.0);
+                let slope = ((aside - wider - BED[0]) / (BED[1] - BED[0])).clamp(0.0, 1.0);
                 (way.dot(d).abs() <= Self::STEP && slope < 1.0).then_some(q.z + (ground - q.z) * slope)
             })
             .fold(ground, f32::max)
@@ -313,7 +314,7 @@ fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, (worl
     let half = pane.half * at.transform_vector3(Vec3::Z.cross(pane.out)).length();
     let along = Vec3::Z.cross(out).normalize_or_zero();
     let (rails, from) = (at.transform_point3(vec3(0.0, 0.0, low)).z, (middle - at.w_axis.truncate()).dot(out));
-    let ground_at = |p: Vec3| beds.height(world, p.truncate(), rails) + 3.0;
+    let ground_at = |p: Vec3| beds.height(world, p.truncate(), rails, 0.0) + 3.0;
     // the lower the ground lies, the farther it goes, and the less is left of it
     let high = middle.z - ground_at(middle + out * 40.0);
     let left = (1.0 - (high - 80.0).max(0.0) / 70.0).clamp(0.0, 1.0) * (1.0 - under(world, at.w_axis.truncate(), rails));
@@ -347,42 +348,46 @@ fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, (worl
     mesh.indices.extend(quads.into_iter().flat_map(|a| [a, a + 1, a + row + 1, a, a + row + 1, a + row]));
 }
 
-/// The light on the ground ahead, over hills and embankments.
+/// The light on the ground ahead, over hills and embankments. Its cells run along the track and not apart
+/// with the light, a fifth of the way to the next track wide: so their edges lie on those of the beds, which
+/// would cut wedges out of it otherwise.
 fn pool(l: &Lamp, (world, beds): (&World, &Beds), eye: Vec3, color: Color) -> Mesh {
-    const ALONG: usize = 24;
-    const ACROSS: usize = 12;
+    /// So many go into one drawing.
+    const INDICES: usize = 4900;
+    const CELL: f32 = smr_game::parallel::SPACING / 5.0;
     let flat = l.ahead.truncate().normalize_or_zero();
     let side = vec2(-flat.y, flat.x);
-    let mut vertices = Vec::new();
-    for i in 0..=ALONG {
-        let t = i as f32 / ALONG as f32;
-        let wide = l.long * (0.16 + 0.75 * t);
-        for j in 0..=ACROSS {
-            let s = j as f32 / ACROSS as f32 * 2.0 - 1.0;
-            let p = l.at.truncate() + flat * (t * l.long * l.kind.reach) + side * (s * wide);
-            let ground = beds.height(world, p, l.rails) + 3.0;
+    let wide = |t: f32| l.long * (0.16 + 0.75 * t);
+    let half = (wide(1.0) / CELL).ceil().min(34.0) as i32;
+    let row = 2 * half as usize + 1;
+    let long = (INDICES / 6 / (row - 1)).min(24);
+    let mut vertices = Vec::with_capacity(row * (long + 1));
+    for i in 0..=long {
+        let t = i as f32 / long as f32;
+        for j in -half..=half {
+            let aside = j as f32 * CELL;
+            let p = l.at.truncate() + flat * (t * l.long * l.kind.reach) + side * aside;
             let track = l.rails + l.ahead.z * t * l.long * l.kind.reach + 3.0;
-            let z = if (s * wide).abs() < l.long * 0.2 { ground.max(track) } else { ground };
+            // (a bed counts a little wider than it is, for where the track bends)
+            let ground = beds.height(world, p, track.max(l.rails), CELL * 0.8) + 3.0;
             // the farther below the lamp, the less gets there, and nothing on the hill over a tunnel
             let over = ((ground - track - 50.0) / 50.0).clamp(0.0, 1.0);
-            let left = (1.0 - (l.rails - z).max(0.0) / l.long).clamp(0.0, 1.0) * (1.0 - over);
+            let left = (1.0 - (l.rails - ground).max(0.0) / l.long).clamp(0.0, 1.0) * (1.0 - over);
             // a little towards the eye, so that it lies on the ground, and not in front of what stands there
-            let on = p.extend(z);
+            let on = p.extend(ground);
             let on = on + (eye - on).normalize_or_zero() * (2.0 + on.distance(eye) * 0.002);
-            vertices.push(Vertex::new2(on, vec2(s, t), Color { a: color.a * left, ..color }));
+            vertices.push(Vertex::new2(on, vec2(aside / wide(t), t), Color { a: color.a * left, ..color }));
         }
     }
-    let row = ACROSS as u16 + 1;
-    let indices = (0..ALONG as u16)
-        .flat_map(|i| (0..ACROSS as u16).map(move |j| i * row + j))
-        .map(|a| [a, a + 1, a + row + 1, a + row])
-        // no curtain of light from a bridge down to the ground
-        .filter(|q| {
-            let z = q.map(|k| vertices[k as usize].position.z);
-            z.iter().fold(f32::MIN, |a, &b| a.max(b)) - z.iter().fold(f32::MAX, |a, &b| a.min(b)) < l.long * 0.2
-        })
-        .flat_map(|[a, b, c, d]| [a, b, c, a, c, d])
-        .collect();
+    let quads = (0..long).flat_map(|i| (0..row - 1).map(move |j| i * row + j)).map(|a| [a, a + 1, a + row + 1, a + row]);
+    // no curtain of light from a bridge down to the ground, and no sharp edge where it ends there
+    let steep = |q: &[usize; 4]| {
+        let z = q.map(|k| vertices[k].position.z);
+        z.iter().fold(f32::MIN, |a, &b| a.max(b)) - z.iter().fold(f32::MAX, |a, &b| a.min(b)) >= l.long * 0.2
+    };
+    let (gone, quads): (Vec<_>, Vec<_>) = quads.partition(steep);
+    gone.into_iter().flatten().for_each(|k| vertices[k].color[3] = 0);
+    let indices = quads.into_iter().flat_map(|[a, b, c, d]| [a, b, c, a, c, d]).map(|k| k as u16).collect();
     Mesh { vertices, indices, texture: None }
 }
 
