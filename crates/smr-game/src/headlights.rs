@@ -60,10 +60,10 @@ void main() {
     float k;
     if (ground > 1.5) {
         // what falls out of a window: it spreads and fades, and its edges get softer
-        k = (1.0 - smoothstep(0.55 - 0.5 * uv.y, 1.0, abs(uv.x))) * smoothstep(0.0, 0.12, uv.y) * pow(1.0 - uv.y, 1.2);
+        k = (1.0 - smoothstep(0.55 - 0.5 * uv.y, 1.0, abs(uv.x))) * smoothstep(0.0, 0.12, uv.y) * pow(max(1.0 - uv.y, 0.0), 1.2);
     } else if (ground > 0.5) {
         float side = 1.0 - smoothstep(0.1, 1.0, abs(uv.x));
-        k = side * smoothstep(0.0, 0.14, uv.y) * pow(1.0 - uv.y, 1.4);
+        k = side * smoothstep(0.0, 0.14, uv.y) * pow(max(1.0 - uv.y, 0.0), 1.4);
     } else if (ground < -0.5) {
         // a lamp by itself: the glass, white with light, and its glare (as Kevin Hallmark draws them)
         float r = length(uv) * 16.0;

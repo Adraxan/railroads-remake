@@ -1730,7 +1730,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // what the first frame would wait for
     if let Some(m) = models.as_mut() {
         loading.step(&mut uitex, 6).await;
-        m.join = opts.grand;
+        (m.join, m.grand) = (opts.grand, opts.grand);
         m.sync_track(&game);
         loading.step(&mut uitex, 7).await;
         m.sync_buildings(&mut game, &[], None);
@@ -3656,7 +3656,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     game.world.industries.iter().map(|i| smr_game::avenues::ground_of(i.at(), game.world.industry_types[i.ty].half_diag));
                 let marks =
                     m.monuments.iter().zip(&town_plots.1).flat_map(|(which, all)| which.iter().filter_map(|&k| all.get(k).copied()));
-                smr_game::stands::Town { houses: &town_plots.1, fixed: works.chain(marks).collect() }
+                smr_game::stands::Town { houses: &town_plots.1, gone: &m.gone, fixed: works.chain(marks).collect() }
             });
             m.stands.update(&mut m.cache, &m.assets, &mut game, &stand, town, &mut m.fx, matrix, lived);
             // the trees of the towns, which keep off the stations
@@ -4642,6 +4642,8 @@ struct Models {
     grand: bool,
     /// Each city's houses, for the mouse, and the models of all.
     houses: Vec<Vec<(Rc<Solid>, Mat4)>>,
+    /// The ground of those that gave way to a station.
+    gone: Vec<smr_game::paving::Plot>,
     /// Those of them without windows, by their number in the city.
     monuments: Vec<Vec<usize>>,
     house_solids: std::collections::HashMap<String, Option<Rc<Solid>>>,
@@ -4719,6 +4721,7 @@ impl Models {
             buildings: None,
             grand: false,
             houses: Vec::new(),
+            gone: Vec::new(),
             monuments: Vec::new(),
             house_solids: Default::default(),
             house_windows: Default::default(),
@@ -5433,6 +5436,7 @@ impl Models {
             return;
         }
         let mut gone = std::collections::HashSet::new();
+        self.gone.clear();
         self.houses.clear();
         self.houses.resize_with(game.world.cities.len(), Vec::new);
         self.monuments.clear();
@@ -5451,6 +5455,7 @@ impl Models {
                 let plot = solid.plot(root);
                 if cleared.iter().any(|c| !smr_game::stands::apart(c, &plot)) {
                     gone.insert(p.map(f32::to_bits));
+                    self.gone.push(plot);
                     continue;
                 }
                 if self.house_windows.get(nif) == Some(&false) {

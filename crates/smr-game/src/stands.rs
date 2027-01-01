@@ -150,6 +150,8 @@ const GIVES_WAY: usize = 3;
 /// What stands in the towns, for the stations to keep off: the houses by city, and what never gives way.
 pub struct Town<'a> {
     pub houses: &'a [Vec<crate::paving::Plot>],
+    /// Those that gave way to a station and are not to be seen.
+    pub gone: &'a [crate::paving::Plot],
     pub fixed: Vec<crate::paving::Plot>,
 }
 
@@ -181,7 +183,7 @@ impl Span {
         let near = points.iter().filter(|p| p.x > 20.0 && p.z < 60.0).map(|p| p.truncate());
         let near = near.fold([Vec2::MAX, Vec2::MIN], |[l, h], p| [l.min(p), h.max(p)]);
         let to = ground[0][1].x.max(ground[1][1].x);
-        ground.iter().all(|[l, h]| l.x < h.x).then_some(Self { from: -20.0, to, ground, near })
+        ground.iter().chain([&near]).all(|[l, h]| l.x < h.x).then_some(Self { from: -20.0, to, ground, near })
     }
 
     /// Where something at `x` is once the bridge is longer by `more`.
@@ -200,9 +202,13 @@ fn corners(root: Mat4, [lo, hi]: [Vec2; 2], by: f32) -> crate::paving::Plot {
     [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)].map(|(x, y)| root.transform_point3(vec3(x + by, y, 0.0)).truncate())
 }
 
-/// Whether two plots keep their corners out of each other.
+/// Whether two plots have nothing in common: then one side of them has all of the other beyond it.
 pub fn apart(a: &crate::paving::Plot, b: &crate::paving::Plot) -> bool {
-    a.iter().all(|&p| off(b, p) > 0.0) && b.iter().all(|&p| off(a, p) > 0.0)
+    let beyond = |a: &crate::paving::Plot, b: &crate::paving::Plot| {
+        let sides = (0..4).map(|k| (a[k], a[(k + 1) % 4] - a[k]));
+        sides.filter(|s| s.1.length_squared() > 1e-6).any(|(from, d)| b.iter().all(|&p| d.perp_dot(p - from) < 0.0))
+    };
+    beyond(a, b) || beyond(b, a)
 }
 
 /// Points of all tracks nearer than `reach` to `at`, about as high, and which way the track runs there.
@@ -373,7 +379,7 @@ impl Stand {
         let rails = rails(game, at, reach);
         let near = |h: &&crate::paving::Plot| h[0].distance(at.truncate()) < reach + 400.0;
         let fixed: Vec<_> = town.fixed.iter().chain(others).filter(near).collect();
-        let houses: Vec<_> = town.houses.iter().flatten().filter(near).collect();
+        let houses: Vec<_> = town.houses.iter().flatten().chain(town.gone).filter(near).collect();
         // how many houses give way; None: it cannot stand there
         let cost = |by: f32| {
             let takes = self.takes(self.place * Mat4::from_translation(vec3(by, 0.0, 0.0)));
@@ -391,7 +397,7 @@ impl Stand {
         if rails.iter().any(|&(p, way)| way.dot(along).abs() < 0.94 && within.iter().any(|t| off(t, p) <= TRACK)) {
             return 0.0;
         }
-        // (it stays where it has gone while that will do: the houses that gave way are not seen here)
+        // (it stays where it has gone while that will do)
         if cost(0.0).is_some() {
             return 0.0;
         }
@@ -645,6 +651,8 @@ impl Stands {
                     crowd: s.crowd,
                     place,
                     aside: s.aside,
+                    // (as the bridge of that actor is)
+                    longer: s.longer,
                     ..Stand::new(s.serves, s.kind, s.def, root, tracks, s.bags)
                 };
                 self.version += 1;
@@ -781,6 +789,16 @@ mod tests {
     }
 
     /// The mouse finds the building it points at, the nearer of two, and not the rails beside one.
+    #[test]
+    fn plots_that_cross_are_not_apart() {
+        let plot = |x: [f32; 2], y: [f32; 2]| [vec2(x[0], y[0]), vec2(x[1], y[0]), vec2(x[1], y[1]), vec2(x[0], y[1])];
+        let wall = plot([-100.0, 100.0], [-5.0, 5.0]);
+        // no corner of one is in the other
+        assert!(!apart(&wall, &plot([-5.0, 5.0], [-100.0, 100.0])));
+        assert!(!apart(&wall, &plot([-1.0, 1.0], [-1.0, 1.0])));
+        assert!(apart(&wall, &plot([-5.0, 5.0], [6.0, 100.0])) && apart(&plot([101.0, 110.0], [-5.0, 5.0]), &wall));
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn a_building_is_found_under_the_mouse() {

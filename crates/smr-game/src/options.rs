@@ -202,7 +202,7 @@ impl Options {
 
     pub fn load() -> Self {
         let file = std::fs::read(Self::path());
-        let mut o = file.map_or_else(|_| Self::first(), |b| Self::read(&b).unwrap_or_default());
+        let mut o = file.map_or_else(|_| Self::first(), |b| Self::read(&b).unwrap_or_else(Self::first));
         // `--graphics A,B,C,D,E,F`: another Shader, Shadow and Texture Quality, Tree Density,
         // number of samples, and whether water mirrors (checks)
         let args: Vec<String> = std::env::args().collect();
@@ -1068,7 +1068,7 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
                 Ask::Key(k) if agreed => keys::assign(ui.action, k),
                 Ask::ResetKeys if agreed => keys::reset(),
                 Ask::Reset if agreed => {
-                    opts.restore(Options::default());
+                    opts.restore(Options::first());
                     keys::choose_layout(false);
                     ui.ask = Ask::WasReset;
                 }
