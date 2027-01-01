@@ -11,7 +11,9 @@
 =================================================================
 ```
 
-![Berlin in the evening](docs/images/mod/berlin-evening.jpg)
+![Berlin, the original by day and the mod in the evening](docs/images/mod/berlin.jpg)
+
+*Left: original. Right: with the mod.*
 
 ## Credits
 
@@ -33,14 +35,11 @@
 - Streets, pavements and trees in towns
 - Bigger city centers
 - Looks change with the year and the region
+- Herds, bears and wolves in the countryside, cattle and sheep you can hear
 
-| Berlin by day | The same street at night |
+| Streets and smoke by day | The night |
 |---|---|
-| ![Berlin by day](docs/images/mod/berlin-day.jpg) | ![Berlin at night](docs/images/mod/berlin-night.jpg) |
-
-| A town at night | A station at night |
-|---|---|
-| ![Erfurt at night](docs/images/mod/erfurt-night.jpg) | ![A station at night](docs/images/mod/station-night.jpg) |
+| ![Rotterdam, original and mod by day](docs/images/mod/rotterdam.jpg) | ![Erfurt, the original by day and the mod at night](docs/images/mod/erfurt.jpg) |
 
 [Each change on its own, with the bug fixes](docs/pieces.md) · [How the lights and towns work](docs/night.md)
 
