@@ -1,5 +1,7 @@
 # Mod for railroads-re by [gluchy1](https://github.com/gluchy1/railroads-remake)
 
+![Rotterdam in the evening](docs/images/mod/rotterdam-evening.jpg)
+
 ## Credits
 
 - [**gluchy1**](https://github.com/gluchy1/railroads-remake): the remake itself
@@ -12,18 +14,19 @@
 ## What the mod changes
 
 - Day/night cycle (by Kevin Hallmark)
-- Lights on train cars and windows
+- Warm evenings, pale mornings
 - Street lamps and glowing signals
+- Lights on train cars and windows
 - Smoke from chimneys
 - Streets, pavements and trees in towns
 - Bigger city centers
 - Looks change with the year
 
-| | |
+| Berlin by day | The same street at night |
 |---|---|
-| ![Berlin by day](docs/images/mod/berlin-day.jpg) | ![Rotterdam by day](docs/images/mod/rotterdam-day.jpg) |
-| ![Berlin at night](docs/images/mod/berlin-night.jpg) | ![Munich at night](docs/images/mod/munich-night.jpg) |
-| ![A passenger train at night](docs/images/mod/train-night.jpg) | ![An old train at night](docs/images/mod/old-train-night.jpg) |
+| ![Berlin by day](docs/images/mod/berlin-day.jpg) | ![Berlin at night](docs/images/mod/berlin-night.jpg) |
+
+![Trains at night](docs/images/mod/trains-night.jpg)
 
 [More details](docs/night.md)
 

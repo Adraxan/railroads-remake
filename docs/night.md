@@ -48,8 +48,10 @@ two houses) is an estimate.
 - **Cars.** The lit windows of the cars shine over the moonlight, and a faint lamp burns in empty ones. The place and width of each window
   is read from the model, so its light falls on the ground right in front of it. Oil and gas flicker by about a twentieth, each window in
   its own time; electric light does not.
+- **Evening and morning.** The low sun colours only what it reaches, the shadows turn cool; an evening is golden, a morning pale
+  ([`optics.glsl`](../crates/smr-game/src/optics.glsl)). Part of "Lights at Night".
 - **Lanterns.** They stand along the streets by the year and the size of the town ([`lanterns.rs`](../crates/smr-game/src/lanterns.rs));
-  from afar each is only a small point.
+  from afar each is only a small point. They light the walls beside them and shine into the shadows of the moon.
 - **Trees.** How many, how tall and in what green follows the country around the town ([`avenues.rs`](../crates/smr-game/src/avenues.rs)).
 - **Smoke.** Chimneys smoke more in the evening and in the cold, and the wind turns and calms down in the course of the day
   ([`chimneys.rs`](../crates/smr-game/src/chimneys.rs)).
