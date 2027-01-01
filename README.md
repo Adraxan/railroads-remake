@@ -1,4 +1,4 @@
-# Mod for railroads-re by [gluchy1](https://github.com/gluchy1/railroads-remake)
+# Visual overhaul Mod for [gluchy1](https://github.com/gluchy1/railroads-remake)'s railroads-remake.
 
 ```text
    .        *                 o O  o                .
