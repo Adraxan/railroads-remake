@@ -11,6 +11,7 @@ pub struct Lens {
     failed: bool,
     /// Pictures in a row that went wrong, as one may while the window changes its size.
     missed: u32,
+    size: (u32, u32),
 }
 
 fn enabled(o: &Options) -> bool {
@@ -103,6 +104,10 @@ impl Lens {
 
     pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], clouds: &Texture2D, time: f32, dt: f32) {
         let (w, h) = screen::pixels();
+        // another size of the window is another try
+        if std::mem::replace(&mut self.size, (w, h)) != (w, h) && self.missed > 0 {
+            (self.failed, self.missed) = (false, 0);
+        }
         if !enabled(o) || self.failed || w == 0 || h == 0 {
             self.scene = None;
             self.previous = None;

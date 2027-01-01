@@ -1179,11 +1179,6 @@ impl Terrain3d {
         self.ground.uniforms.setts = laid.color;
     }
 
-    /// Stands for the track on the ground of each town, as `pave` saw it last.
-    pub fn track_in_towns(&self) -> &[u64] {
-        self.paving.as_ref().map_or(&[], |p| p.track())
-    }
-
     /// Whether there is water in this view.
     pub fn water_in(&self, view_proj: Mat4) -> bool {
         let frustum = Frustum::new(view_proj);

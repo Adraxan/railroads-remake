@@ -83,11 +83,6 @@ impl Paving {
         Self { sheet, dot: wide / SIDE as f32, half: wide / 2.0, towns: Vec::new(), of: None, track: (0, Vec::new()) }
     }
 
-    /// Stands for the track on the ground of each town.
-    pub fn track(&self) -> &[u64] {
-        &self.track.1
-    }
-
     /// One over the width of the map, for the shader.
     pub fn scale(&self) -> f32 {
         0.5 / self.half
@@ -101,7 +96,7 @@ impl Paving {
             return;
         }
         if self.track.0 != track || self.track.1.len() != towns.len() {
-            self.track = (track, towns.iter().map(|plots| ground(world, plots)).collect());
+            self.track = (track, towns.iter().map(|plots| ground(world, plots, FAR)).collect());
         }
         self.towns.resize(towns.len(), (0, [0; 4]));
         let whole: Vec<Option<Whole>> = towns.iter().map(|plots| Whole::of(plots)).collect();
@@ -132,9 +127,11 @@ impl Paving {
             if wide > 0 && tall > 0 {
                 let from = vec2(all[0] as f32, all[1] as f32) * self.dot - self.half;
                 let mut near = distances(&together(plots), from, wide, tall, self.dot);
-                // each spot belongs to the town whose houses are nearest
+                // each spot belongs to the town whose houses are nearest, also where this one was before
+                let to = from + vec2(wide as f32, tall as f32) * self.dot;
+                let meets = |t: &Whole| t.low.cmple(to).all() && t.high.cmpge(from).all();
                 let mut of = vec![n; near.len()];
-                for &k in &beside {
+                for k in (0..towns.len()).filter(|&k| k != n && whole[k].as_ref().is_some_and(meets)) {
                     let others = distances(&together(&towns[k]), from, wide, tall, self.dot);
                     for ((d, of), o) in near.iter_mut().zip(&mut of).zip(others) {
                         if o < *d {
@@ -166,13 +163,13 @@ impl Paving {
     }
 }
 
-/// Stands for where there is track on the ground of a town.
-fn ground(world: &World, plots: &[Plot]) -> u64 {
+/// Stands for where there is track on the ground of a town, so far around its houses.
+pub fn ground(world: &World, plots: &[Plot], around: f32) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let corners = || plots.iter().flatten().copied();
     if let (Some(low), Some(high)) = (corners().reduce(Vec2::min), corners().reduce(Vec2::max)) {
         let on = |p: Vec2| world.to_grid(p.to_array()).map(|v| v.clamp(0.0, world.grid as f32 - 1.0) as usize);
-        let ([c0, r0], [c1, r1]) = (on(low - FAR * 1.5), on(high + FAR * 1.5));
+        let ([c0, r0], [c1, r1]) = (on(low - around), on(high + around));
         for (r, c) in (r0.min(r1)..=r0.max(r1)).flat_map(|r| (c0.min(c1)..=c0.max(c1)).map(move |c| (r, c))) {
             (world.material[world.index(c, r)] == GRAVEL).hash(&mut h);
         }

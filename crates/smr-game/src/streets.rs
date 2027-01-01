@@ -168,7 +168,8 @@ impl Streets {
             let Some(k) = self.todo.pop_front() else { return };
             let (Some(all), Some(plots), Some(monuments)) = (houses.get(k), towns.get(k), monuments.get(k)) else { continue };
             let others = smr_game::paving::neighbours(towns, k, OUT + 40.0);
-            let lamps = crate::period::streets(year, plots.len());
+            // (every five years is often enough)
+            let lamps = crate::period::streets(year - year.rem_euclid(5), plots.len());
             let lanterns = if posts { smr_game::lanterns::places(plots, &others, monuments, lamps.share, world) } else { Vec::new() };
             // most towns are as they were
             let key = key(plots, &others, &lanterns, &lamps, world);
@@ -181,6 +182,13 @@ impl Streets {
                 (key, Town { lanterns, posts, ..Town::new(low, wide, high, &dots, &feet, world) })
             });
         }
+    }
+
+    /// All of it is of no use any more.
+    pub fn forget(&mut self) {
+        self.of = None;
+        self.towns.clear();
+        self.todo.clear();
     }
 
     /// The posts of the lanterns, by day as well.

@@ -13,9 +13,24 @@ const AROUND: usize = 10;
 /// The size of the largest masks of the game.
 const USUAL: i32 = 512;
 
+/// Add the smaller versions that are missing, down to one dot, so that the shader finds each it asks for.
+fn whole(levels: &mut Vec<Rgba>) {
+    while let Some(l) = levels.last().filter(|l| l.width.max(l.height) > 1) {
+        let (width, height) = ((l.width / 2).max(1), (l.height / 2).max(1));
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for i in 0..width * height {
+            let (x, y) = (i % width * 2, i / width * 2);
+            let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| ((y + b).min(l.height - 1) * l.width + (x + a).min(l.width - 1)) * 4);
+            pixels.extend((0..4).map(|c| (four.iter().map(|at| l.pixels[at + c] as u32).sum::<u32>() / 4) as u8));
+        }
+        levels.push(Rgba { width, height, pixels });
+    }
+}
+
 /// Write the numbers of the windows into the alpha of the mask, 40 to 255, and 0 far from any.
 /// Whether there are any.
-pub fn number(levels: &mut [Rgba]) -> bool {
+pub fn number(levels: &mut Vec<Rgba>) -> bool {
+    whole(levels);
     let Some(first) = levels.first_mut() else { return false };
     let (w, h) = (first.width as i32, first.height as i32);
     // finer pictures than the game's own, as mods have them, have larger windows
@@ -101,8 +116,11 @@ mod tests {
                 p[(y * w + x) * 4] = 130;
             }
         }
-        let mut levels = [Rgba { width: w, height: h, pixels: p }];
+        let mut levels = vec![Rgba { width: w, height: h, pixels: p }];
         number(&mut levels);
+        // down to one dot
+        assert!(levels.windows(2).all(|l| l[1].width == (l[0].width / 2).max(1) && l[1].pixels.len() == l[1].width * l[1].height * 4));
+        assert_eq!(levels.last().map(|l| (l.width, l.height)), Some((1, 1)));
         let at = |x: usize, y: usize| levels[0].pixels[(y * w + x) * 4 + 3];
         assert!(at(10, 10) >= 40);
         assert_eq!((at(10, 10), at(12, 11)), (at(14, 13), at(10, 10)));

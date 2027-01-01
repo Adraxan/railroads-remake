@@ -3551,6 +3551,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if std::mem::replace(&mut m.grand, opts.grand) != opts.grand {
                 m.buildings = None;
                 town_plots.0 = None;
+                streets.iter_mut().flatten().for_each(streets::Streets::forget);
                 shadows.forget();
             }
             m.sync_buildings(&mut game, &plan, ghost_station);
@@ -3570,16 +3571,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 terrain.pave(&game.world, m.track_key, Some((&town_plots.1, town_plots.2, &squares, laid)));
             } else {
                 terrain.pave(&game.world, 0, None);
-            }
-            let year = game.calendar.year as i32;
-            if !(opts.grand && trees > 0) {
-                if m.avenues.1.is_some() {
-                    m.avenues = (m.avenues.0 + 1, None);
-                    m.rows = Rows::default();
-                }
-            } else if plan.is_empty() {
-                // (houses only make way for a plan for as long as it is one)
-                build_avenues(m, install, &game.world, year, (&town_plots.1, town_plots.2), terrain.track_in_towns());
             }
             // Space held: no trees, buildings or other clutter in the way
             let bare = free_keys && is_key_down(KeyCode::Space);
@@ -3621,6 +3612,16 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         if let Some(m) = models.as_mut() {
             m.stands.update(&mut m.cache, &m.assets, &mut game, &stand, &mut m.fx, matrix, lived);
+            // the trees of the towns, which keep off the stations
+            if !(opts.grand && trees > 0) {
+                if m.avenues.1.is_some() {
+                    m.avenues = (m.avenues.0 + 1, None);
+                    m.rows = Rows::default();
+                }
+            } else if plan.is_empty() {
+                // (houses only make way for a plan for as long as it is one)
+                build_avenues(m, install, &game.world, game.calendar.year as i32, (&town_plots.1, town_plots.2));
+            }
         }
         perf::mark("sync");
         if let Some(m) = models.as_mut() {
@@ -3832,11 +3833,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 if let Some(s) = all {
                     let year = game.calendar.year as i32;
                     // (lanterns make way for track, and lamps change by and by)
-                    let track: &[u64] = if m.grand { terrain.track_in_towns() } else { &[] };
-                    let of = stands_for((town_plots.2, m.town, track, year / 5, m.grand));
+                    // (lanterns also make way for track)
+                    let of = stands_for((town_plots.2, m.town, m.track_key, year / 5, m.grand));
                     s.light(of, &m.houses, &town_plots.1, &m.monuments, &game.world, year, m.grand);
                     s.draw_posts(&camera);
                 }
+            } else if !opts.lamps {
+                streets.iter_mut().flatten().for_each(streets::Streets::forget);
             }
             if m.buildings.is_some() && opts.grand && !m.bare && !m.faded {
                 let now = (atmosphere.night(), game.calendar.month, game.calendar.year as i32);
@@ -5915,16 +5918,18 @@ fn stands_for(of: impl std::hash::Hash) -> u64 {
 #[derive(Default)]
 struct Rows {
     sets: Option<Rc<smr_game::clutter::ClutterSets>>,
-    /// What they were looked at for last, and how many towns have been since.
+    /// What they were looked at for last, and the towns still to look at.
     of: u64,
-    looked: usize,
+    todo: std::collections::VecDeque<usize>,
     /// Each with what it is for.
     towns: Vec<(u64, Vec<smr_game::avenues::Tree>)>,
+    /// Some have changed since they were shown last, at that time.
     changed: bool,
+    shown: f64,
 }
 
 /// The trees in the towns, see [`smr_game::avenues`]. Those of a town are placed anew when its houses, the
-/// track in it (`track` has a number for each) or what stands beside them has changed, a few towns at a
+/// track in it or what stands beside them has changed, a few towns at a
 /// time, as rivals build all the time. `towns`: the ground of the houses, and a number that stands for it.
 fn build_avenues(
     m: &mut Models,
@@ -5932,44 +5937,52 @@ fn build_avenues(
     world: &smr_game::world::World,
     year: i32,
     (towns, version): (&[Vec<smr_game::paving::Plot>], u64),
-    track: &[u64],
 ) {
     use smr_game::avenues::{ground_of, grows, places, planted, woods};
     const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(2);
     /// How far from the houses trees and what is in their way can be.
     const NEAR: f32 = 420.0;
-    let of = stands_for((version, track, m.stands.version, m.works.version, year / 5));
+    let of = stands_for((version, m.track_key, m.stands.version, m.works.version, year / 5));
     let first = m.rows.towns.len() != towns.len();
     if first {
         m.rows = Rows { sets: m.rows.sets.take(), towns: vec![(0, Vec::new()); towns.len()], ..Rows::default() };
     }
     if m.rows.of != of {
-        (m.rows.of, m.rows.looked) = (of, 0);
+        m.rows.of = of;
+        // (those that wait already keep their turn)
+        for n in 0..towns.len() {
+            if !m.rows.todo.contains(&n) {
+                m.rows.todo.push_back(n);
+            }
+        }
     }
-    if m.rows.looked < towns.len() {
+    if !m.rows.todo.is_empty() {
         let start = std::time::Instant::now();
         // the works and stations are not among the houses
         let works = world.industries.iter().map(|i| ground_of(i.at(), world.industry_types[i.ty].half_diag));
         let others: Vec<_> = works.chain(m.stands.plots()).collect();
-        while m.rows.looked < towns.len() && (first || start.elapsed() < AT_ONCE) {
-            let n = m.rows.looked;
-            m.rows.looked += 1;
+        while first || start.elapsed() < AT_ONCE {
+            let Some(n) = m.rows.todo.pop_front() else { break };
             let (plots, monuments) = (&towns[n], &m.monuments[n]);
             let next = smr_game::paving::neighbours(towns, n, NEAR);
             let near = smr_game::paving::near(plots, &others, NEAR);
             let bits = |all: &[smr_game::paving::Plot]| -> Vec<[u32; 2]> {
                 all.iter().flatten().map(|p| p.to_array().map(f32::to_bits)).collect()
             };
-            let key = stands_for((bits(plots), bits(&next), bits(&near), monuments, track.get(n), year / 5));
+            let key =
+                stands_for((bits(plots), bits(&next), bits(&near), monuments, smr_game::paving::ground(world, plots, NEAR), year / 5));
             if m.rows.towns[n].0 == key {
                 continue;
             }
-            let lanterns = smr_game::lanterns::places(plots, &next, monuments, period::streets(year, plots.len()).share, world);
+            let lanterns =
+                smr_game::lanterns::places(plots, &next, monuments, period::streets(year - year.rem_euclid(5), plots.len()).share, world);
             let others: Vec<_> = near.into_iter().chain(next).collect();
             m.rows.towns[n] = (key, places(plots, monuments, &others, &lanterns, |p| grows(world, p), |p| woods(world, p)));
             m.rows.changed = true;
         }
-    } else if std::mem::take(&mut m.rows.changed) {
+    }
+    if m.rows.changed && (m.rows.todo.is_empty() || get_time() - m.rows.shown > 1.0) {
+        (m.rows.changed, m.rows.shown) = (false, get_time());
         let start = std::time::Instant::now();
         if m.rows.sets.is_none() {
             let read = smr_game::clutter::ClutterSets::load(install).map_err(|e| eprintln!("avenues: {e:#}"));

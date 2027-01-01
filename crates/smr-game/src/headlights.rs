@@ -182,7 +182,10 @@ impl Headlights {
             return;
         }
         let frustum = smr_game::frustum::Frustum::new(camera.matrix());
-        let light = |l: &Lamp, s: f32| Color::new(l.kind.color[0], l.kind.color[1], l.kind.color[2], s * strength * l.lit);
+        let light = |l: &Lamp, s: f32| {
+            let out = 1.0 - under(world, l.at, l.rails);
+            Color::new(l.kind.color[0], l.kind.color[1], l.kind.color[2], s * strength * l.lit * out)
+        };
         let seen: Vec<&Lamp> = lamps.iter().filter(|l| frustum.sees_sphere(l.at + l.ahead * l.long * 2.0, l.long * 3.0)).collect();
         self.ground.set_uniform("ground", 1.0f32);
         gl_use_material(&self.ground);
@@ -232,6 +235,12 @@ const BESIDE: f32 = 9000.0;
 /// The bed of track is flat so far from its middle, and ends so far from it.
 const BED: [f32; 2] = [38.0, 55.0];
 
+/// How far something on rails at that height is inside of a tunnel, 0 to 1. In a cutting the ground is as low as
+/// the track.
+fn under(world: &World, at: Vec3, rails: f32) -> f32 {
+    ((world.height_at([at.x, at.y]) - rails - 25.0) / 40.0).clamp(0.0, 1.0)
+}
+
 /// The light of one window on the ground beside its car: as wide as the window at first, then wider. Where
 /// the light of the `next` window falls too, each gives its share only.
 fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, world: &World, eye: Vec3, color: Color) {
@@ -244,8 +253,7 @@ fn beside(mesh: &mut Mesh, at: Mat4, (pane, next): (&Pane, f32), low: f32, world
     let (rails, from) = (at.transform_point3(vec3(0.0, 0.0, low)).z, (middle - at.w_axis.truncate()).dot(out));
     // the lower the ground lies, the farther it goes, and the less is left of it
     let high = middle.z - ground_at(middle + out * 40.0);
-    // (nothing on the hill over a tunnel)
-    let left = if high < 0.0 { 0.0 } else { (1.0 - (high - 80.0).max(0.0) / 70.0).clamp(0.0, 1.0) };
+    let left = (1.0 - (high - 80.0).max(0.0) / 70.0).clamp(0.0, 1.0) * (1.0 - under(world, at.w_axis.truncate(), rails));
     if left == 0.0 {
         return;
     }
