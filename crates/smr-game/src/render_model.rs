@@ -615,6 +615,8 @@ attribute vec4 look;
 attribute vec4 i_at;
 attribute vec4 i_turned;
 flat varying float house;
+// which piece of wall it is, see `panes::walls`
+flat varying float piece;
 uniform mat4 mvp;
 uniform float mode;
 uniform float chosen;
@@ -639,6 +641,7 @@ void main() {
     high = w.z - i_at.z;
     col = vec4(colour(look.z), look.w);
     hilight = vec3(0.0);
+    piece = look.w;
     house = fract(sin(dot(floor(i_at.xy), vec2(12.9898, 78.233))) * 43758.5453);
     if (mode < 0.5) {
         // clutter COLOR1: vertex colour masks the tint, vc*tint + (1 - vc); its alpha is how it shines
@@ -670,6 +673,12 @@ uniform vec4 bright;
 uniform vec4 street;
 varying float high;
 flat varying float house;
+flat varying float piece;
+// a number that has nothing to do with that of the next window
+uint stirred(uint a, uint b) {
+    a = (a ^ b) * 2654435769u;
+    return a ^ (a >> 15);
+}
 void main() {
     if (mode > 1.5) {
         // the light of its windows alone, see panes.rs
@@ -684,11 +693,15 @@ void main() {
         // (a small picture has fewer, see panes.rs)
         level = min(level, int(log2(max(dots.x, dots.y)) + 0.01));
         e.a = texelFetch(EnvMask, ivec2(fract(uv) * vec2(textureSize(EnvMask, level))), level).a;
-        // walls that repeat a picture, and the sides of a house, have other windows lit each
-        vec2 again = floor(uv);
+        // Walls that repeat a picture, floors that share a strip of it and the sides of a house have
+        // other windows lit each.
+        ivec2 again = ivec2(floor(uv));
         // (1.4: with 1.5 a wall along the map would be on the edge between two numbers, dot by dot)
-        vec3 faces = floor(normalize(nrm) * 1.4 + 0.5);
-        float own = fract(e.a * 7.31 + house + dot(again, vec2(0.37, 0.61)) + dot(faces, vec3(0.23, 0.41, 0.0)));
+        ivec3 faces = ivec3(floor(normalize(nrm) * 1.4 + 0.5));
+        uint n = stirred(uint(e.a * 255.0 + 0.5), uint(house * 65535.0));
+        n = stirred(n, uint(piece + 0.5) + 256u * uint(again.x + 64) + 65536u * uint(again.y + 64));
+        n = stirred(n, uint(faces.x + 1) + 3u * uint(faces.y + 1));
+        float own = float(n >> 8) / 16777216.0;
         float lit = step(0.1, e.a) * smoothstep(0.0, 0.02, night * glim.a - own);
         // The light comes from within: bars and frame stand dark before it, the middle of the room is
         // brighter than its corners, and hardly any falls on the wall outside.
@@ -1026,8 +1039,13 @@ impl ModelCache {
                 textures.extend(slots.iter().cloned());
                 all_maps.push(maps.clone());
                 let colors = if clutter { &p.raw_colors } else { &p.colors };
-                let verts: Vec<Packed> =
+                let mut verts: Vec<Packed> =
                     (0..p.positions.len()).map(|k| Packed::new(p.positions[k], p.uvs[k], p.normals[k], colors[k])).collect();
+                if windows {
+                    // (buildings are solid, so the last number of their colour is free)
+                    let walls = crate::panes::walls(&p.positions, &p.uvs, &p.triangles);
+                    verts.iter_mut().zip(walls).for_each(|(v, n)| v.number(n));
+                }
                 let still = if plain { p.still() } else { Vec::new() };
                 let stands = |t: &&[u32; 3]| still.is_empty() || t.iter().all(|&i| still[i as usize]);
                 let idx: Vec<u32> = p.triangles.iter().filter(stands).flatten().copied().collect();

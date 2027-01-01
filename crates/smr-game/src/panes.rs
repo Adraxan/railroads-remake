@@ -181,6 +181,38 @@ pub fn number(name: &str, levels: &mut Vec<Rgba>) -> bool {
     any
 }
 
+/// A number for each corner of a model, the same all over one piece of wall. Many a house has one strip of
+/// its picture on every floor: by these numbers the shader tells the windows of one floor from those of
+/// the next. Triangles belong together where they meet in a place and in the picture as well.
+pub fn walls(places: &[[f32; 3]], uvs: &[[f32; 2]], triangles: &[[u32; 3]]) -> Vec<u8> {
+    fn root(up: &mut [u32], mut k: u32) -> u32 {
+        while up[k as usize] != k {
+            up[k as usize] = up[up[k as usize] as usize];
+            k = up[k as usize];
+        }
+        k
+    }
+    let mut first = std::collections::HashMap::new();
+    let mut up: Vec<u32> = (0..places.len() as u32)
+        .map(|k| {
+            let (p, uv) = (places[k as usize], uvs[k as usize]);
+            *first.entry((p.map(|v| (v * 20.0).round() as i32), uv.map(|v| (v * 2048.0).round() as i32))).or_insert(k)
+        })
+        .collect();
+    for t in triangles {
+        let [a, b, c] = t.map(|k| root(&mut up, k));
+        let least = a.min(b).min(c);
+        [a, b, c].into_iter().for_each(|k| up[k as usize] = least);
+    }
+    let mut numbers = std::collections::HashMap::new();
+    (0..places.len() as u32)
+        .map(|k| {
+            let n = numbers.len();
+            (*numbers.entry(root(&mut up, k)).or_insert(n) % 256) as u8
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +253,36 @@ mod tests {
         assert!(at(150, 110)[0] == 108 && at(150, 110)[3] >= 40);
         assert_eq!(at(40, 200), [0; 4]);
         assert!(FAINT.iter().all(|f| f.windows.iter().all(|w| w[0] < w[2] && w[1] < w[3] && w[2].max(w[3]) < f.size)));
+    }
+
+    /// Two floors with the same strip of the picture, each of two triangles, and a third one that goes on
+    /// where the second ends.
+    #[test]
+    fn floors_with_the_same_picture_are_told_apart() {
+        let floor = |z: f32, low: f32| {
+            [[0.0, low], [1.0, low], [1.0, low + 0.2], [0.0, low + 0.2]].map(|uv| ([uv[0] * 90.0, 0.0, z + (uv[1] - low) * 100.0], uv))
+        };
+        let corners: Vec<_> = [floor(0.0, 0.5), floor(20.0, 0.5), floor(40.0, 0.7)].concat();
+        let (places, uvs): (Vec<_>, Vec<_>) = corners.into_iter().unzip();
+        let triangles: Vec<_> = (0..3u32).flat_map(|k| [[0, 1, 2], [0, 2, 3]].map(|t| t.map(|i| k * 4 + i))).collect();
+        let n = walls(&places, &uvs, &triangles);
+        assert!(n.chunks(4).all(|f| f.iter().all(|&k| k == f[0])), "{n:?}");
+        assert_ne!(n[0], n[4]);
+        assert_eq!(n[4], n[8]);
+    }
+
+    /// Large houses have few pieces of wall with a picture of their own.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn large_houses_have_many_walls() {
+        let install = crate::world::install_dir();
+        if !install.exists() {
+            return;
+        }
+        let assets = crate::assets::Assets::open(&install).unwrap();
+        let model = crate::model::Model::load(&assets, "BuildingEURO_2x2x8.nif").unwrap();
+        let numbers = model.parts.iter().map(|p| walls(&p.positions, &p.uvs, &p.triangles));
+        let most = numbers.map(|n| n.into_iter().collect::<std::collections::HashSet<_>>().len()).max();
+        assert!(most.is_some_and(|n| n > 100), "{most:?}");
     }
 }

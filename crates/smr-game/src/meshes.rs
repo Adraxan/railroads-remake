@@ -180,6 +180,11 @@ impl Packed {
         mq::VertexAttribute::with_buffer("look", mq::VertexFormat::Float4, 0),
     ];
 
+    /// Something else in place of how solid it is.
+    pub fn number(&mut self, n: u8) {
+        self.look[3] = n.into();
+    }
+
     pub fn new([x, y, z]: [f32; 3], uv: [f32; 2], normal: [f32; 3], color: [f32; 4]) -> Self {
         Self { place: [x, y, z, facing(normal)], look: [uv[0], uv[1], colour([color[0], color[1], color[2]]), color[3]] }
     }
