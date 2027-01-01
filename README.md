@@ -1,5 +1,16 @@
 # Mod for railroads-re by [gluchy1](https://github.com/gluchy1/railroads-remake)
 
+```text
+   .        *                 o O  o                .
+        .            .     o                 *
+    *         .          O          .                    .
+  ____________   ____________   ______  _||___n_
+ | [] [] [] []| | [] [] [] []| | [] __||        |o  . : ' "
+ |____________|_|____________|_|___|___|________|o  : . ' . '
+   (o)    (o)     (o)    (o)     (O)(O)(O) (o)(o) \   ' . : .
+=================================================================
+```
+
 ![Rotterdam in the evening](docs/images/mod/rotterdam-evening.jpg)
 
 ## Credits
