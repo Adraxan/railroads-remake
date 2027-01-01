@@ -322,7 +322,7 @@ vec3 streets(vec3 c) {
     float walk = (1.0 - smoothstep(edge - 0.8, edge + 0.8, d)) * walks;
     float kerb = smoothstep(edge - 0.8, edge, d) * (1.0 - smoothstep(edge + 0.9, edge + 1.8, d)) * walks;
     float gutter = smoothstep(edge + 0.9, edge + 2.0, d) * (1.0 - smoothstep(edge + 2.6, edge + 5.0, d)) * max(walks, 0.4);
-    // earth, broken stone, set stones, asphalt; around the outermost houses that is but a street wide
+    // earth, broken stone, set stones; asphalt only between houses, not around the last of them
     float tar = mix(20.0, 90.0, s.b * s.b) + 2.0 * (fine - 0.5);
     vec3 earth = vec3(0.17, 0.12, 0.072) * mix(1.0, grain, 0.5);
     // rows of set stones; from afar, where they are smaller than a pixel, one calm tone
@@ -337,7 +337,7 @@ vec3 streets(vec3 c) {
     vec3 broken = vec3(0.205, 0.178, 0.132) * mix(1.0, grain, 0.4) * (0.92 + 0.16 * fine);
     vec3 road = mix(earth, broken, smoothstep(-0.12, 0.12, paved.y + 0.3 - far));
     road = mix(road, cobbles, smoothstep(-0.04, 0.04, paved.y - far));
-    road = mix(road, vec3(0.062, 0.061, 0.06) * mix(1.0, grain, 0.25), smoothstep(-0.03, 0.03, paved.w - far) * (1.0 - smoothstep(tar, tar + 3.0, d)));
+    road = mix(road, vec3(0.062, 0.061, 0.06) * mix(1.0, grain, 0.25), smoothstep(-0.03, 0.03, paved.w - far) * (1.0 - smoothstep(tar, tar + 3.0, d)) * smoothstep(0.1, 0.35, s.a));
     // worn lighter in the middle
     road *= 1.0 + 0.16 * smoothstep(20.0, 45.0, d);
     road *= 0.88 + 0.24 * patchy;

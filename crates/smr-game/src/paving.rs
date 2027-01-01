@@ -16,6 +16,8 @@ const IN: f32 = 20.0;
 const JOIN: f32 = 7.0;
 /// How wide the pavement around a landmark is; that of a house is a third of it.
 const AROUND: f32 = 20.0;
+/// Half of the widest street: what lies farther from the houses on both sides is open ground.
+const HALF: f32 = 58.0;
 
 /// The ground a house stands on: its corners, one after another.
 pub type Plot = [Vec2; 4];
@@ -147,18 +149,20 @@ impl Paving {
                     towns[k].iter().min_by(near).filter(|_| whole[k].as_ref().is_some_and(|t| t.size > 0.45)).copied()
                 };
                 let marks: Vec<Option<Plot>> = (0..towns.len()).map(mark).collect();
+                let between = between(&near, wide, self.dot);
                 let mut bytes = Vec::with_capacity(wide * tall * 4);
                 for (k, d) in near.iter().enumerate() {
                     let p = from + (vec2((k % wide) as f32, (k / wide) as f32) + 0.5) * self.dot;
                     let (size, middle, reach) = whole[of[k]].as_ref().map_or((0.0, p, 1.0), |t| (t.size * 255.0, t.middle, t.reach));
-                    // half of it at the end of its pavement
-                    let square = marks[of[k]].map_or(0.0, |plot| (1.0 - 0.5 * outside(&plot, p) / AROUND).clamp(0.0, 1.0) * 255.0);
+                    // above a half the pavement of the landmark, below it whether this is between houses
+                    let square = marks[of[k]].map_or(0.0, |plot| (1.0 - 0.5 * outside(&plot, p) / AROUND).clamp(0.0, 1.0));
+                    let last = if square < 0.5 { (0.45 * between[k]).max(0.5 - 8.0 * (0.5 - square)) } else { square };
                     let on = if *d < FAR { free(world, p) } else { 0.0 };
                     bytes.extend([
                         (on * 255.0) as u8,
                         ((d + IN) / (FAR + IN) * 255.0) as u8,
                         (size * (1.0 - 0.6 * (p.distance(middle) / reach).min(1.0).powi(2))) as u8,
-                        square as u8,
+                        (last * 255.0) as u8,
                     ]);
                 }
                 let image = Image { bytes, width: wide as u16, height: tall as u16 };
@@ -223,6 +227,39 @@ fn free(world: &World, p: Vec2) -> f32 {
     top * (1.0 - fy) + low * fy
 }
 
+/// Which dots lie between houses (1) and which beyond the last of them (0): the houses grown by half a
+/// street and shrunk by the same again, which leaves the gaps between them filled.
+fn between(near: &[f32], wide: usize, dot: f32) -> Vec<f32> {
+    let tall = near.len() / wide;
+    // the squares of the ways to the open ground: first along the columns, then along the rows
+    let most = (wide + tall) as f32;
+    let mut way: Vec<f32> = near.iter().map(|d| if *d > HALF { 0.0 } else { most }).collect();
+    for k in wide..way.len() {
+        way[k] = way[k].min(way[k - wide] + 1.0);
+    }
+    for k in (0..way.len() - wide).rev() {
+        way[k] = way[k].min(way[k + wide] + 1.0);
+    }
+    let reach = (HALF / dot).ceil() as usize;
+    let mut all = Vec::with_capacity(way.len());
+    for row in way.chunks(wide) {
+        for x in 0..wide {
+            // (no farther than half a street is asked for)
+            let mut best = row[x] * row[x];
+            for step in 1..=reach {
+                let off = (step * step) as f32;
+                if off >= best {
+                    break;
+                }
+                let side = |x: Option<&f32>| x.map_or(f32::INFINITY, |v| v * v + off);
+                best = best.min(side(x.checked_sub(step).map(|x| &row[x]))).min(side(row.get(x + step)));
+            }
+            all.push(((best.sqrt() * dot - HALF + 10.0) / 8.0).clamp(0.0, 1.0));
+        }
+    }
+    all
+}
+
 /// How far a place is from the walls of a house; less than nothing inside.
 fn outside(plot: &Plot, p: Vec2) -> f32 {
     let (along, up) = (plot[1] - plot[0], plot[3] - plot[0]);
@@ -258,6 +295,17 @@ mod tests {
     fn a_hut_on_its_own_has_no_street() {
         let house = |x: f32| [vec2(x, 0.0), vec2(x + 80.0, 0.0), vec2(x + 80.0, 60.0), vec2(x, 60.0)];
         assert_eq!(together(&[0.0, 120.0, 240.0, 900.0].map(house)).len(), 3);
+    }
+
+    #[test]
+    fn a_street_lies_between_houses() {
+        let house = |x: f32| [vec2(x, 200.0), vec2(x + 80.0, 200.0), vec2(x + 80.0, 400.0), vec2(x, 400.0)];
+        let (wide, tall, dot) = (200, 150, 4.0);
+        let found = between(&distances(&[200.0, 340.0].map(house), Vec2::ZERO, wide, tall, dot), wide, dot);
+        let at = |x: f32, y: f32| found[(y / dot) as usize * wide + (x / dot) as usize];
+        assert_eq!(at(310.0, 300.0), 1.0);
+        // beside them, before them and out in the country
+        assert_eq!([at(170.0, 300.0), at(450.0, 300.0), at(240.0, 170.0), at(700.0, 100.0)], [0.0; 4]);
     }
 
     #[test]
