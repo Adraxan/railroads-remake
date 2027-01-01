@@ -201,7 +201,8 @@ impl Options {
     }
 
     pub fn load() -> Self {
-        let mut o = std::fs::read(Self::path()).ok().and_then(|b| Self::read(&b)).unwrap_or_default();
+        let file = std::fs::read(Self::path());
+        let mut o = file.map_or_else(|_| Self::first(), |b| Self::read(&b).unwrap_or_default());
         // `--graphics A,B,C,D,E,F`: another Shader, Shadow and Texture Quality, Tree Density,
         // number of samples, and whether water mirrors (checks)
         let args: Vec<String> = std::env::args().collect();
@@ -214,6 +215,12 @@ impl Options {
             o.reflections = n.get(5).map_or(o.reflections, |&n| n > 0);
         }
         o
+    }
+
+    /// What a player who starts this version for the first time has: the mod is to be seen. The daily check
+    /// would tell of versions of the original project, so it is off.
+    fn first() -> Self {
+        Self { grand: true, glass: true, lamps: true, daylight: 5, check_updates: false, ..Self::default() }
     }
 
     /// What a file from before the original's defaults has at ours becomes the original's.
@@ -1414,6 +1421,13 @@ mod tests {
         assert!(opts.check_updates);
         opts.check_updates = false;
         assert!(!Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().check_updates);
+    }
+
+    #[test]
+    fn a_new_player_sees_the_mod() {
+        let o = Options::first();
+        assert!(o.grand && o.glass && o.lamps && o.lighting && !o.check_updates);
+        assert!(Options::read(&serde_json::to_vec(&o).unwrap()).unwrap() == o);
     }
 
     #[test]

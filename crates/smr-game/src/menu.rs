@@ -522,7 +522,7 @@ const ITEMS: [(&str, &str, bool); 9] = [
     ("Exit", "Exit to Windows.", true),
 ];
 
-const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"), " (railroads-re experimental)");
+const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"), " (visual overhaul mod)");
 
 /// The main menu over its film: the logo a third of the screen high from 40/768, a
 /// column of buttons (the original's eight and ours) at (60/1024, 300/768), 41 px apart and all as wide as

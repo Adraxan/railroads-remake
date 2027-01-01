@@ -26,7 +26,7 @@ for key in CFBundleName CFBundleDisplayName CFBundleExecutable; do
   plutil -replace $key -string "$name" "$app/Contents/Info.plist"
 done
 id=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
-plutil -replace CFBundleIdentifier -string "io.github.gluchy1.$id" "$app/Contents/Info.plist"
+plutil -replace CFBundleIdentifier -string "io.github.adraxan.$id" "$app/Contents/Info.plist"
 for n in 16 32 128 256; do
   sips -z $n $n packaging/macos/icon.png --out "$target/AppIcon.iconset/icon_${n}x${n}.png" > /dev/null
   sips -z $((n * 2)) $((n * 2)) packaging/macos/icon.png --out "$target/AppIcon.iconset/icon_${n}x${n}@2x.png" > /dev/null

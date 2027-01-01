@@ -6,7 +6,7 @@ use crate::network::turn;
 use std::f32::consts::PI;
 
 /// Where players tell what they found.
-pub const ISSUES: &str = "github.com/gluchy1/railroads-remake/issues";
+pub const ISSUES: &str = "github.com/Adraxan/railroads-remake/issues";
 
 static USER_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -20,7 +20,7 @@ pub fn user_dir() -> Option<&'static std::path::Path> {
     USER_DIR.get().map(std::path::PathBuf::as_path)
 }
 
-/// Folder of saves and options: Documents/railroads-re-experimental in the user's home (USERPROFILE on
+/// Folder of saves and options: Documents/railroads-re-ours in the user's home (USERPROFILE on
 /// Windows, HOME on macOS), or ./saves when there is none.
 pub fn documents() -> std::path::PathBuf {
     if let Some(dir) = user_dir() {

@@ -110,7 +110,7 @@ fn conf() -> macroquad::conf::Conf {
     };
     macroquad::conf::Conf {
         miniquad_conf: Conf {
-            window_title: "railroads-re experimental".into(),
+            window_title: "railroads-re visual overhaul".into(),
             window_width: window_width as i32,
             window_height: window_height as i32,
             high_dpi: !cli.headless,

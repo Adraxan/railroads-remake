@@ -46,15 +46,27 @@
 
 [More details](docs/night.md)
 
-## Play
+## Install
 
-You need the original game. [Where its files go](docs/getting-the-game-data.md) is the same as for railroads-re.
+You need the original game, from Steam, GOG or the disc.
+
+1. Download the zip for Windows or macOS from [Releases](../../releases) and unpack it
+2. Start **Railroads-RE-Visual-Overhaul**
+3. The first time, the system blocks it because it is not signed:
+   - Windows: **More info → Run anyway**
+   - macOS: **System Settings → Privacy & Security → Open Anyway**
+
+It finds the original game by itself. Saves and options are in `Documents/railroads-re-ours`, those of your railroads-re stay as they
+are.
+
+On Linux, or to build it yourself:
 
 ```
 cargo run --release -p smr-game
 ```
 
-Everything the mod adds is under **Options → Style** and can be switched off there. The day/night cycle is **Atmosphere → Time of Day**.
+Everything the mod adds is under **Options → Style** and can be switched off there. The day/night cycle is **Atmosphere → Time of
+Day**.
 
 This is a modified version of [railroads-re](https://github.com/gluchy1/railroads-remake). The first changes are from 31 December 2026,
 the full list is in the commits. If something is broken here, please don't report it to the original project.
