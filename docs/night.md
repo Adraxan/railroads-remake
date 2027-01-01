@@ -25,10 +25,15 @@ Everything that shines is looked up by the year of the game and the continent of
 An old engine that still runs is given newer lamps after some twenty years. The dates are rounded, and where nothing certain was found the
 gentler light was chosen.
 
-## Streets and cities by the year
+## Streets and cities by the year and the region
 The option "Detailed Towns" gives the towns streets, trees, lanterns and smoking chimneys, and lets the large ones show their rank: the
 houses rise a little towards the middle, the landmark is larger and has a wider pavement of its own. Where the houses stand and all of the game
 stays as it was.
+
+Each region has the stone it had near by (`period::Region`, told by the game's own names of the towns): grey granite and York stone in
+Britain, yellowish sandstone in France, granite and bluestone in the Northeast of the U.S., blocks of wood and then brick in the Midwest,
+planks in the Northwest, dust in the Southwest. Sources say which stone it was; the colours are estimates. Invented maps follow their
+continent.
 
 Streets begin as earth. Broken stone comes first, then set stones and pavements with a kerb, from the middle of the large towns outwards.
 Europe has them earlier and keeps the stones of its old towns; America gets brick from the 1870s on. Asphalt starts in the 1870s with the
@@ -45,7 +50,7 @@ two houses) is an estimate.
   ([`streets.rs`](../crates/smr-game/src/streets.rs)). Nothing gets through a wall, and a slope beyond the houses stays dark.
 - **Signals.** Red while a train is in the block, green when it is free, as before. Their lenses shine after dark, with a faint glow
   ([`headlights.rs`](../crates/smr-game/src/headlights.rs)).
-- **Cars.** The lit windows of the cars shine over the moonlight, and a faint lamp burns in empty ones. The place and width of each window
+- **Cars.** The lit windows of the cars shine over the moonlight, and empty ones are dark. The place and width of each window
   is read from the model, so its light falls on the ground right in front of it. Oil and gas flicker by about a twentieth, each window in
   its own time; electric light does not.
 - **Evening and morning.** The low sun colours only what it reaches, the shadows turn cool; an evening is golden, a morning pale

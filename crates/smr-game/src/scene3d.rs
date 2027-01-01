@@ -296,6 +296,9 @@ uniform sampler2D Streets;
 // one over the width of the map (0: no streets), and the parts of cobbles, pavements and asphalt
 uniform vec4 paved;
 uniform vec3 setts;
+uniform vec3 flagged;
+uniform vec3 gravel;
+uniform vec3 soil;
 float rough(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
@@ -324,7 +327,7 @@ vec3 streets(vec3 c) {
     float gutter = smoothstep(edge + 0.9, edge + 2.0, d) * (1.0 - smoothstep(edge + 2.6, edge + 5.0, d)) * max(walks, 0.4);
     // earth, broken stone, set stones; asphalt only between houses, not around the last of them
     float tar = mix(20.0, 90.0, s.b * s.b) + 2.0 * (fine - 0.5);
-    vec3 earth = vec3(0.17, 0.12, 0.072) * mix(1.0, grain, 0.5);
+    vec3 earth = soil * mix(1.0, grain, 0.5);
     // rows of set stones; from afar, where they are smaller than a pixel, one calm tone
     vec2 sett = wpos.xy / vec2(7.5, 5.5);
     float seen = 1.0 - smoothstep(0.18, 0.55, length(fwidth(wpos.xy)) / 5.5);
@@ -334,7 +337,7 @@ vec3 streets(vec3 c) {
     float own = fract(sin(dot(floor(sett), vec2(12.99, 78.23))) * 43758.5);
     float set = mix(1.0, (0.84 + 0.4 * own) * (1.0 - 0.45 * gap), seen);
     vec3 cobbles = setts * mix(1.0, grain, 0.45) * set;
-    vec3 broken = vec3(0.205, 0.178, 0.132) * mix(1.0, grain, 0.4) * (0.92 + 0.16 * fine);
+    vec3 broken = gravel * mix(1.0, grain, 0.4) * (0.92 + 0.16 * fine);
     vec3 road = mix(earth, broken, smoothstep(-0.12, 0.12, paved.y + 0.3 - far));
     road = mix(road, cobbles, smoothstep(-0.04, 0.04, paved.y - far));
     road = mix(road, vec3(0.062, 0.061, 0.06) * mix(1.0, grain, 0.25), smoothstep(-0.03, 0.03, paved.w - far) * (1.0 - smoothstep(tar, tar + 3.0, d)) * smoothstep(0.1, 0.35, s.a));
@@ -342,7 +345,7 @@ vec3 streets(vec3 c) {
     road *= 1.0 + 0.16 * smoothstep(20.0, 45.0, d);
     road *= 0.88 + 0.24 * patchy;
     road *= 1.0 - 0.35 * gutter;
-    vec3 flags = vec3(0.285, 0.24, 0.17) * mix(1.0, grain, 0.35) * (0.9 + 0.2 * fine);
+    vec3 flags = flagged * mix(1.0, grain, 0.35) * (0.9 + 0.2 * fine);
     vec3 there = mix(road, flags, walk);
     there = mix(there, vec3(0.3, 0.28, 0.245), 0.8 * kerb);
     // a wider pavement of granite slabs around a landmark, about a metre each, worn and with grass in
@@ -643,6 +646,9 @@ struct GroundUniforms {
     slots: f32,
     paved: [f32; 4],
     setts: [f32; 3],
+    flagged: [f32; 3],
+    gravel: [f32; 3],
+    soil: [f32; 3],
 }
 
 impl Ground {
@@ -664,6 +670,9 @@ impl Ground {
             ("slots", T::Float1),
             ("paved", T::Float4),
             ("setts", T::Float3),
+            ("flagged", T::Float3),
+            ("gravel", T::Float3),
+            ("soil", T::Float3),
         ];
         let line = pipeline(vertex, fragment, solid(), &images, &uniforms)?;
         let uniforms = GroundUniforms {
@@ -679,6 +688,9 @@ impl Ground {
             slots: 0.0,
             paved: [0.0; 4],
             setts: [0.0; 3],
+            flagged: [0.0; 3],
+            gravel: [0.0; 3],
+            soil: [0.0; 3],
         };
         Ok(Self { line, uniforms, tint: picture(tint), unshaded: Texture2D::from_rgba8(1, 1, &[255, 255, 255, 0]) })
     }
@@ -1187,7 +1199,8 @@ impl Terrain3d {
         let paving = self.paving.get_or_insert_with(|| crate::paving::Paving::new(world));
         paving.lay(world, towns, squares, of, track);
         self.ground.uniforms.paved = [paving.scale(), laid.stones, laid.walks, laid.asphalt];
-        self.ground.uniforms.setts = laid.color;
+        let u = &mut self.ground.uniforms;
+        (u.setts, u.flagged, u.gravel, u.soil) = (laid.color, laid.flags, laid.broken, laid.earth);
     }
 
     /// Whether there is water in this view.

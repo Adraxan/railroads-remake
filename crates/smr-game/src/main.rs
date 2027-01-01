@@ -3604,7 +3604,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 town_plots = (version, plots, town_plots.2 + 1);
             }
             if opts.grand {
-                let laid = period::paving(game.calendar.year as i32, game.world.europe);
+                let laid = period::paving(game.calendar.year as i32, period::Region::of(&game.world));
                 let squares = game.towns.as_ref().map_or(Vec::new(), |t| t.landmarks(&game.world));
                 terrain.pave(&game.world, m.track_key, Some((&town_plots.1, town_plots.2, &squares, laid)));
             } else {

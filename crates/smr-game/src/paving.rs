@@ -30,8 +30,11 @@ pub struct Laid {
     pub stones: f32,
     pub walks: f32,
     pub asphalt: f32,
-    /// The colour of the stones.
+    /// The colours of the stones, of the pavements, of broken stone and of plain earth.
     pub color: [f32; 3],
+    pub flags: [f32; 3],
+    pub broken: [f32; 3],
+    pub earth: [f32; 3],
 }
 
 pub struct Paving {
