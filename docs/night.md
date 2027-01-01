@@ -61,5 +61,5 @@ No file of the original game is changed or included, and no picture was added: a
 ## How this was made
 
 The code of these additions was written by Claude, an AI by Anthropic. The direction, the artistic choices and the play testing are by
-adrax. Dynamic lighting, weather and optics are by Kevin Hallmark
+Adraxan. Dynamic lighting, weather and optics are by Kevin Hallmark
 ([pull request 123](https://github.com/gluchy1/railroads-remake/pull/123)), the remake itself is by gluchy1 and its contributors.
