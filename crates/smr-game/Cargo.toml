@@ -7,7 +7,7 @@ default-run = "smr-game"
 license.workspace = true
 
 [dependencies]
-sevenz-rust2 = { version = "0.21.1", default-features = false }
+sevenz-rust2 = { version = "0.30.0", default-features = false }
 lzma-rust2 = { version = "0.19", default-features = false, features = ["std", "optimization"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 serde.workspace = true
