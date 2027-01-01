@@ -16,6 +16,7 @@
 - Day/night cycle (by Kevin Hallmark)
 - Warm evenings, pale mornings
 - Street lamps and glowing signals
+- Headlights on every engine (lamp positions by Kevin Hallmark)
 - Lights on train cars and windows
 - Smoke from chimneys
 - Streets, pavements and trees in towns
@@ -33,6 +34,16 @@
 ![An engine with its headlights on](docs/images/mod/engine-night.jpg)
 
 [More details](docs/night.md)
+
+## Play
+
+You need the original game. [Where its files go](docs/getting-the-game-data.md) is the same as for railroads-re.
+
+```
+cargo run --release -p smr-game
+```
+
+Everything the mod adds is under **Options → Style** and can be switched off there. The day/night cycle is **Atmosphere → Time of Day**.
 
 This is a modified version of [railroads-re](https://github.com/gluchy1/railroads-remake). The first changes are from 31 December 2026,
 the full list is in the commits. If something is broken here, please don't report it to the original project.

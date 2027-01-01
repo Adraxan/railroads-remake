@@ -19,8 +19,8 @@ Everything that shines is looked up by the year of the game and the continent of
 |---|---|---|
 | to 1850 | few dim windows, candles and oil; hardly a lamp in the streets | a lantern; oil lamps in the cars |
 | 1850 to 1890 | more windows, warm gas light in front of the houses, villages some years behind | Europe: small oil lamps to be seen by. America: one large oil lamp with a mirror. Gas in the cars from the seventies |
-| 1890 to 1930 | brighter gas and the first electric light | electric headlights, first in America; electric light in the cars after 1900 |
-| from 1930 | nearly all electric, whiter and farther | sealed beams from the fifties; three lamps in Europe |
+| 1890 to 1930 | brighter gas and the first electric light | America: arc light on new engines from about 1900, bulbs from 1917, strong enough to see a man at 800 feet. Europe: still oil. Electric light in the cars after 1900 |
+| from 1930 | nearly all electric, whiter and farther | Europe: bulbs from the twenties. Britain: small oil lamps that tell the kind of train, to the end of steam. Sealed beams from the fifties |
 
 An old engine that still runs is given newer lamps after some twenty years. The dates are rounded, and where nothing certain was found the
 gentler light was chosen.
@@ -50,13 +50,16 @@ two houses) is an estimate.
   ([`streets.rs`](../crates/smr-game/src/streets.rs)). Nothing gets through a wall, and a slope beyond the houses stays dark.
 - **Signals.** Red while a train is in the block, green when it is free, as before. Their lenses shine after dark, with a faint glow
   ([`headlights.rs`](../crates/smr-game/src/headlights.rs)).
+- **Headlights.** Each engine has its lamps where its model has them; the table and the look of a lamp are Kevin Hallmark's
+  ([`engine_lamps.rs`](../crates/smr-game/src/engine_lamps.rs)). Oil is yellow, a bulb warm, arc light nearly white.
+- **Ends of tracks.** A red lamp burns over the block where a track ends at a station; a siding in the fields has none.
 - **Cars.** The lit windows of the cars shine over the moonlight, and empty ones are dark. The place and width of each window
   is read from the model, so its light falls on the ground right in front of it. Oil and gas flicker by about a twentieth, each window in
   its own time; electric light does not.
 - **Evening and morning.** The low sun colours only what it reaches, the shadows turn cool; an evening is golden, a morning pale
   ([`optics.glsl`](../crates/smr-game/src/optics.glsl)). Part of "Lights at Night".
 - **Lanterns.** They stand along the streets by the year and the size of the town ([`lanterns.rs`](../crates/smr-game/src/lanterns.rs));
-  from afar each is only a small point. They light the walls beside them and shine into the shadows of the moon.
+  from afar each is only a small point, and from above its roof hides the light. They light the walls beside them and shine into the shadows of the moon.
 - **Trees.** How many, how tall and in what green follows the country around the town ([`avenues.rs`](../crates/smr-game/src/avenues.rs)).
 - **Smoke.** Chimneys smoke more in the evening and in the cold, and the wind turns and calms down in the course of the day
   ([`chimneys.rs`](../crates/smr-game/src/chimneys.rs)).
