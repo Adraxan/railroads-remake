@@ -38,7 +38,11 @@ Medium or High shader quality.
 
 In **Options → Atmosphere**, choose noon, dawn, sunset, night or a 3, 10 or 30 minute day.
 Dynamic Lighting moves the light source with the time of day. Enable shadows in Graphics to see
-the shadows move too. Town Lights adds warm points of light after dark.
+the shadows move too. **Night Lights**
+lights the windows of buildings, stations and passenger cars, the headlights of the engines and the
+lamps at the ends of the track after dark. Their light falls on the ground and is mirrored in the water
+(**Water Reflections**). Oil lamps give way to electric light from 1880 on. An engine, a building or a
+car that a mod brings has no lamps of its own. Uncheck it for a dark night.
 
 Choose clear skies, mist, rain, snow or changing weather and adjust the intensity.
 The clock and weather pause with play. Their phase belongs to the current session and is excluded from saves.

@@ -25,6 +25,7 @@ use smr_game::fx::{Effects, Stage};
 use smr_game::gait::{self, Gait};
 use smr_game::game::{Game, View};
 use smr_game::keys;
+use smr_game::lamps::Lit;
 use smr_game::landscape::Layout;
 use smr_game::meshes::{Drawn, GpuModel, Laid, Pose};
 use smr_game::network::{STATION_HALF, Serves, Target, wrap};
@@ -1209,6 +1210,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // the clouds' own time, and the moment they are shown at
     let mut optics = optics::Lens::default();
     let mut atmosphere = atmosphere::Sky::default();
+    let mut lamps = smr_game::lamps::Lamps::new().map_err(|e| eprintln!("lamps: {e:#}")).ok();
     let (mut sky, mut clouds_at) = (wind, wind);
     // the plan the ground is drawn for: its key, what it changed, since when
     let mut plan_ground: (u64, Option<smr_game::earthworks::Rect>, f64) = (plan_key(&[]), None, 0.0);
@@ -3545,7 +3547,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             shadows.forget();
             atmosphere.previous = sun;
         }
-        smr_game::light::set_direction(sun);
+        let mut night = atmosphere.night(&opts, game.calendar.year);
+        smr_game::light::set_sky(sun, night);
         // station buildings and signals
         let mut small: Vec<(String, Mat4)> = Vec::new();
         let mut stand: Vec<(usize, Mat4)> = Vec::new();
@@ -3632,6 +3635,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             // the lights of signals change without changing the shadows
             small.iter().for_each(|s| s.0.split('#').next().hash(&mut state));
             m.place_trains(&game, matrix);
+            if let Some(l) = &mut lamps {
+                let (at, land) = (view.target, &game.world);
+                l.light(m.lit(&game, &stand), at, view.dist, &mut night, |p| land.height_at([p.x, p.y]));
+                smr_game::light::set_sky(sun, night);
+            }
             m.cache.set_eye(None);
             // neither the two shadow pictures nor the two of the water are drawn at once
             let shared = std::cell::RefCell::new(&mut *m);
@@ -3657,10 +3665,17 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let mirrors = opts.reflections && water;
         if let Some(m) = models.as_mut().filter(|_| mirrors) {
             mirror.resolution(opts.mirror_quality);
-            mirror.over(matrix, level, |view| m.draw_mirrored(view, camera.position, &game, &terrain, clutter.as_ref()));
+            mirror.over(matrix, level, |view| {
+                m.draw_mirrored(view, camera.position, &game, &terrain, clutter.as_ref());
+                let eye = camera.position;
+                let by = |p: Vec3| game.world.near_shore([p.x, p.y], smr_game::mirror::NEAR);
+                lamps.iter().for_each(|l| l.draw(vec3(eye.x, eye.y, 2.0 * level - eye.z), by));
+            });
         }
         terrain.set_mirror(mirrors.then_some(&mirror));
         if water {
+            // (the water darkens what is seen through it)
+            smr_game::light::set_sky(sun, Default::default());
             bed.under(matrix, level + 50.0, terrain.deep(), |view| {
                 terrain.draw_bed(view, camera.position);
                 if let Some(m) = &mut models {
@@ -3671,7 +3686,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         perf::mark("mirror");
         // A minimap mosaic spans several frames. Give every tile the same light.
-        smr_game::light::set_direction(smr_game::light::SUN);
+        smr_game::light::noon();
         // the original draws the map anew whenever it is marked as changed
         {
             use std::hash::{Hash, Hasher};
@@ -3703,9 +3718,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 smr_game::passes::ground_picture(2048, routeui::shown(&game), draw)
             }));
         }
-        smr_game::light::set_direction(sun);
+        smr_game::light::set_sky(sun, night);
         // so the edge of the map shows, and through the edges of the gravel
-        clear_background(smr_game::scene3d::HAZE);
+        let haze = smr_game::scene3d::HAZE;
+        let [r, g, b] = smr_game::light::at_night([haze.r, haze.g, haze.b], night.dark);
+        clear_background(Color::new(r, g, b, 1.0));
         set_camera(&camera);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
@@ -3786,6 +3803,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if let Some(p) = &m.painter {
                 p.draw(&m.fx, &camera);
             }
+            lamps.iter().for_each(|l| l.draw(camera.position, |_| true));
         }
         for r in game.raised.drain(..) {
             if r.owner == 0 || opts.all_floats {
@@ -3800,9 +3818,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         // ---------- 2D overlay ----------
         set_default_camera();
-        smr_game::light::set_direction(smr_game::light::SUN);
-        optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
-        atmosphere.draw(&opts, &game, &matrix);
+        smr_game::light::noon();
+        optics.draw(&opts, &camera, sun, night, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
+        atmosphere.draw(&opts);
         // what the painting window covers does not see the mouse
         let pointer = mouse;
         let mouse = if on_paint { vec2(-1.0, -1.0) } else { mouse };
@@ -4421,6 +4439,8 @@ struct Models {
     track_key: u64,
     /// The engines, tenders and wagons in view this frame.
     vehicles_now: Vec<Vehicle>,
+    /// What is lit of them at night.
+    lit_trains: Vec<Lit>,
     /// Trains whose models are missing.
     plain_trains: Vec<usize>,
     /// Cars of ours that a loaded game wants made, see `read_cars`.
@@ -4436,6 +4456,8 @@ struct Models {
     buildings: Option<(u32, Option<smr_game::render_model::Instanced>)>,
     /// Each city's houses, for the mouse, and the models of all.
     houses: Vec<Vec<(Rc<Solid>, Mat4)>>,
+    /// The middle of each and half its width.
+    house_spots: Vec<(Vec3, f32)>,
     house_solids: std::collections::HashMap<String, Option<Rc<Solid>>>,
     /// What stands where, besides what makes way for the track being planned.
     town: u64,
@@ -4509,6 +4531,7 @@ impl Models {
             gantries,
             buildings: None,
             houses: Vec::new(),
+            house_spots: Vec::new(),
             house_solids: Default::default(),
             town: 0,
             faded: false,
@@ -4541,6 +4564,7 @@ impl Models {
             ghost_key: 0,
             track_key: u64::MAX,
             vehicles_now: Vec::new(),
+            lit_trains: Vec::new(),
             plain_trains: Vec::new(),
             later: Vec::new(),
             chosen: [None; 3],
@@ -5217,6 +5241,11 @@ impl Models {
                 self.houses[city].push((solid.clone(), root));
             }
         }
+        let spot = |(s, at): &(Rc<Solid>, Mat4)| {
+            let (min, max) = s.boxed(*at);
+            ((min + max) * 0.5, (max - min).truncate().length() * 0.5)
+        };
+        self.house_spots = self.houses.iter().flatten().map(spot).collect();
         let groups = towns.groups(&game.world);
         self.city_half = towns.halves();
         let around = |all: &Vec<(Rc<Solid>, Mat4)>| {
@@ -5297,7 +5326,9 @@ impl Models {
         }
         self.draw_bridges_by(&f, game);
         if let Some((_, Some(city))) = self.buildings.as_ref().filter(|_| !self.bare) {
-            let by: Vec<bool> = game.world.cities.iter().map(|c| game.world.near_shore(c.pos, smr_game::mirror::NEAR)).collect();
+            // (lit windows are seen in the water from farther away than walls)
+            let reach = smr_game::mirror::NEAR * if smr_game::light::night().windows > 0.0 { 2.0 } else { 1.0 };
+            let by: Vec<bool> = game.world.cities.iter().map(|c| game.world.near_shore(c.pos, reach)).collect();
             city.draw_of(view_proj, eye, &by);
         }
         let moving = self.vehicles().chain(self.stands.mirrored()).filter(|d| near_water(game, d) && d.model.seen_at(&f, d.at));
@@ -5359,6 +5390,18 @@ impl Models {
     /// What throws shadows of track: bridges and tunnels already built.
     fn shade_of_track(&self, view_proj: Mat4) {
         self.cache.draw_built(self.laid(view_proj, false, |m| &m.bridges).chain(self.laid(view_proj, false, |m| &m.tunnels)));
+    }
+
+    /// All that is lit at night; `stations` are where their buildings stand.
+    fn lit(&self, game: &Game, stations: &[(usize, Mat4)]) -> Vec<Lit> {
+        let trains = self.lit_trains.iter().copied();
+        let houses = self.house_spots.iter().map(|&(at, half)| Lit::House(at, half + 110.0, 0.20));
+        let stations = stations.iter().map(|(_, at)| Lit::House(at.w_axis.truncate(), 380.0, 0.26));
+        let works = game.world.industries.iter().filter(|i| i.city.is_none());
+        let works = works.map(|i| Lit::House(Vec2::from(i.at()).extend(0.0), game.world.industry_types[i.ty].half_diag * 1.3, 0.16));
+        // the lamp is over the block, which stands along its own x
+        let stops = self.stops.iter().map(|&(_, at, h)| Lit::Stop(standing(at, h).transform_point3(vec3(-21.6, 0.0, 84.0))));
+        trains.chain(houses).chain(stations).chain(works).chain(stops).collect()
     }
 
     fn vehicles(&self) -> impl Iterator<Item = Drawn<'_>> {
@@ -5438,6 +5481,7 @@ impl Models {
     fn place_trains(&mut self, game: &Game, view: Mat4) {
         let near = smr_game::frustum::Frustum::new(view);
         self.vehicles_now.clear();
+        self.lit_trains.clear();
         self.plain_trains.clear();
         for (i, t) in game.trains.iter().enumerate().filter(|(_, t)| train_near(t, game, &near)) {
             if let Some(towed) = self.whole(t)
@@ -5488,6 +5532,7 @@ impl Models {
                     turn: 0,
                 });
             }
+            self.lit_trains.push(Lit::Engine(place, smr_game::lamps::of_engine(&t.engine.kfm), clear));
             self.vehicles_now.push(Vehicle {
                 model: anim.gpu.clone(),
                 pose: anim.pose(playing()),
@@ -5500,6 +5545,7 @@ impl Models {
         }
         front -= em.couplings.length() * ENGINE_SCALE;
         // coupled hookup to hookup from the head back, each vehicle standing on its two pivots
+        let towing = usize::from(tender.is_some());
         let tender = tender.iter().zip([&mut show.tender]).map(|(r, w)| (r, w, ENGINE_SCALE));
         for (k, (r, wagon, scale)) in tender.chain(cars.iter().zip(&mut show.wagons).map(|(r, w)| (r, &mut w.1, 1.0))).enumerate() {
             let place = vehicle_place(t, game, front, &r.couplings, scale);
@@ -5523,6 +5569,11 @@ impl Models {
                     Some(to_car.transform_point3(rail_point(game, piece, s)))
                 };
                 smr_game::trucks::run(&r.body.trucks, &mut pose, t.shown / scale, rail);
+            }
+            let aboard = k.checked_sub(towing).and_then(|k| t.cars.get(k)).is_some_and(|c| c.amount > 0.0);
+            let much = r.gpu.lit(aboard) * clear * wagon.solid;
+            if much > 0.0 {
+                self.lit_trains.push(Lit::Car(stands, r.couplings.length() * scale * 0.5, much));
             }
             self.vehicles_now.push(Vehicle {
                 model: r.gpu.clone(),

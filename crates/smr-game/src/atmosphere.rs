@@ -1,13 +1,15 @@
 //! Cosmetic time and weather. No simulation RNG, save data or network clock.
-use crate::{Game, options::Options, project};
+use crate::options::Options;
 use macroquad::prelude::*;
-use smr_game::light::SUN;
+use smr_game::light::{Night, SUN};
 use std::f32::consts::TAU;
 
 #[derive(Default)]
 pub struct Sky {
     seconds: f32,
     phase: f32,
+    /// The part of the day that is over since noon.
+    time: f32,
     night: f32,
     gold: f32,
     pub previous: [f32; 3],
@@ -27,6 +29,7 @@ impl Sky {
                 self.phase
             }
         };
+        self.time = phase;
         let altitude = (phase * TAU).cos();
         self.night = (0.33 - altitude * 1.6).clamp(0.0, 1.0);
         self.gold = (1.0 - altitude.abs() * 2.2).max(0.0).powi(2);
@@ -42,6 +45,17 @@ impl Sky {
         [r * heading.cos(), r * heading.sin(), z]
     }
 
+    /// What the shaders make of the night, in `year`. The lamps are lit one after another as it gets
+    /// dark; most windows shine in the evening, fewer towards the morning.
+    pub fn night(&self, o: &Options, year: u32) -> Night {
+        let t = ((self.night - 0.08) / 0.84).clamp(0.0, 1.0);
+        let awake = 0.68 + 0.17 * (self.time * TAU).sin();
+        let windows = if o.lamps { t * t * (3.0 - 2.0 * t) * awake } else { 0.0 };
+        // oil and gas give way to electric light from 1880 on
+        let electric = ((year as f32 - 1880.0) / 50.0).clamp(0.0, 1.0);
+        Night { dark: self.night, windows, electric, ..Default::default() }
+    }
+
     fn weather(&self, o: &Options) -> (usize, f32) {
         let strength = o.intensity.clamp(0.0, 1.0);
         if o.weather != 4 {
@@ -52,26 +66,10 @@ impl Sky {
         ([0, 1, 2, 1, 0, 3][segment as usize % 6], strength * fade)
     }
 
-    pub fn draw(&self, o: &Options, game: &Game, matrix: &Mat4) {
+    /// The dusk and the weather, over the world. The night is no veil like them: see [`Self::night`].
+    pub fn draw(&self, o: &Options) {
         let (kind, strength) = self.weather(o);
         let (w, h) = (screen_width(), screen_height());
-        if self.night > 0.0 {
-            gradient(Color::new(0.025, 0.055, 0.19, 0.67 * self.night), Color::new(0.025, 0.07, 0.15, 0.56 * self.night));
-            if o.lamps {
-                let mut lamp = disc(20);
-                for c in &game.world.cities {
-                    let [x, y] = c.pos;
-                    let z = game.world.height_at(c.pos) + 85.0;
-                    for (dx, dy) in [(0., 0.), (110., -75.), (-85., 55.), (155., 60.)] {
-                        if let Some(p) = project(matrix, vec3(x + dx, y + dy, z)) {
-                            for (radius, alpha) in [(11., 0.06), (6., 0.13), (3., 0.38), (1.4, 0.95)] {
-                                stamp(&mut lamp, p, radius, Color::new(1., 0.76, 0.33, alpha * self.night));
-                            }
-                        }
-                    }
-                }
-            }
-        }
         if self.gold > 0.0 {
             gradient(Color::new(1., 0.52, 0.21, 0.32 * self.gold), Color::new(0.65, 0.18, 0.15, 0.08 * self.gold));
         }
@@ -197,5 +195,20 @@ mod tests {
             assert_eq!(sky.weather(&o), (expected, o.intensity));
             sky.advance(&o, 32.5);
         }
+    }
+
+    #[test]
+    fn lamps_burn_only_in_the_dark_and_only_if_wanted() {
+        let mut sky = Sky::default();
+        let mut o = Options::default();
+        sky.advance(&o, 0.);
+        assert_eq!(sky.night(&o, 1900), Night { electric: 0.4, ..Default::default() });
+        o.daylight = 3;
+        sky.advance(&o, 1.);
+        let night = sky.night(&o, 1850);
+        assert!(night.dark == 1. && night.windows > 0.5 && night.electric == 0.);
+        assert_eq!(sky.night(&o, 1950).electric, 1.);
+        o.lamps = false;
+        assert_eq!(sky.night(&o, 1850).windows, 0.);
     }
 }

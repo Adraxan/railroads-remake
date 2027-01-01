@@ -59,9 +59,10 @@ impl Clouds {
         if k * self.left == 0.0 {
             return;
         }
+        let [r, g, b] = crate::light::at_night([1.0; 3], crate::light::night().dark);
         let corner = |x: f32, y: f32| {
             let uv = picture_at(vec2(x, y), time);
-            Vertex::new(x, y, HIGH, uv.x, uv.y, Color::new(1.0, 1.0, 1.0, k * self.left))
+            Vertex::new(x, y, HIGH, uv.x, uv.y, Color::new(r, g, b, k * self.left))
         };
         let far = self.reach;
         draw_mesh(&Mesh {

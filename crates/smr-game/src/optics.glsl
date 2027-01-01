@@ -1,7 +1,8 @@
 #version 150
 uniform sampler2D Texture, Depth, Clouds;
 uniform mat4 back, last;
-uniform vec4 eye, sun, effects, viewport;
+// the colour of the haze, and how much of the sun there is
+uniform vec4 eye, sun, effects, viewport, haze;
 out vec4 frag;
 
 vec3 sampleAt(vec2 uv) {
@@ -66,10 +67,9 @@ void main() {
         }
         color = sum/12.0;
     }
-    vec3 haze = vec3(0.76,0.84,0.91);
     float lengthInAir = min(dist,40000.0);
     float optical = effects.z * max(lengthInAir-0.5*eye.w,0.0)/6500.0;
-    color = mix(color,haze,1.0-exp(-optical));
+    color = mix(color,haze.rgb,1.0-exp(-optical));
     if (sun.w>0.0) {
         // March towards the visible surface. Project each sample onto the
         // same cloud sheet as the terrain shadows and integrate scattering.
@@ -92,7 +92,7 @@ void main() {
             directLight += transmission*opacity*(1.0-cloud);
             transmission *= 1.0-opacity;
         }
-        color = mix(0.44*haze,color,transmission) + vec3(0.66,0.56,0.41)*(1.0+forward)*directLight;
+        color = mix(0.44*haze.rgb,color,transmission) + vec3(0.66,0.56,0.41)*haze.a*(1.0+forward)*directLight;
     }
     frag = vec4(color,1.0);
 }

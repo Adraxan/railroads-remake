@@ -585,7 +585,7 @@ const SECTIONS: [Section; 9] = [
                 |o| o.daylight.min(6),
                 |o, k| o.daylight = k,
             ),
-            Row::Check("Town Lights", "Warm lights appear over towns after sunset.", |o| &mut o.lamps),
+            Row::Check("Night Lights", "Windows, passenger cars and headlights are lit after sunset.", |o| &mut o.lamps),
             Row::Choice(
                 "Weather",
                 "Changing weather fades between clear skies, mist, rain and snow.",

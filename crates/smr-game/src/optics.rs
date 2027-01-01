@@ -2,6 +2,7 @@
 use crate::{options::Options, screen};
 use macroquad::{miniquad as mq, prelude::*};
 use smr_game::direct::Paint;
+use smr_game::light::{Night, at_night};
 
 #[derive(Default)]
 pub struct Lens {
@@ -9,6 +10,105 @@ pub struct Lens {
     shader: Option<Paint>,
     previous: Option<(Mat4, (u32, u32))>,
     failed: bool,
+    glare: Option<Glare>,
+}
+
+/// The glare of bright lamps in the dark: what is brighter than all that the moon shines on, each
+/// picture half as wide as the one before, and back up over one another.
+struct Glare {
+    levels: Vec<RenderTarget>,
+    /// The bright parts alone, and half or twice as wide.
+    down: Paint,
+    up: Paint,
+}
+
+const GLARE_VS: &str = "#version 150\nin vec3 position; in vec2 texcoord; out vec2 uv; uniform mat4 Projection, Model; void main(){ uv=texcoord; gl_Position=Projection*Model*vec4(position,1.0); }";
+
+/// Five soft looks at the picture; `least`: how bright something has to be to dazzle.
+const GLARE_DOWN: &str = r#"#version 150
+uniform sampler2D Texture;
+uniform float least;
+in vec2 uv;
+out vec4 frag;
+vec3 bright(vec2 at) {
+    vec3 c = texture(Texture, at).rgb;
+    float top = max(c.r, max(c.g, c.b));
+    return c * clamp((top - least) * 2.5, 0.0, 1.0);
+}
+void main() {
+    vec2 px = 1.0 / vec2(textureSize(Texture, 0));
+    vec3 c = 4.0 * bright(uv);
+    c += bright(uv + px) + bright(uv - px) + bright(uv + vec2(px.x, -px.y)) + bright(uv + vec2(-px.x, px.y));
+    frag = vec4(c / 8.0, 1.0);
+}
+"#;
+
+const GLARE_UP: &str = r#"#version 150
+uniform sampler2D Texture;
+uniform float much;
+in vec2 uv;
+out vec4 frag;
+void main() {
+    vec2 px = 1.0 / vec2(textureSize(Texture, 0));
+    vec3 c = vec3(0.0);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++)
+        c += texture(Texture, uv + px * vec2(x, y)).rgb * float((2 - abs(x)) * (2 - abs(y)));
+    frag = vec4(c / 16.0 * much, 0.0);
+}
+"#;
+
+impl Glare {
+    fn new(w: u32, h: u32) -> anyhow::Result<Self> {
+        use mq::{BlendFactor, BlendState, Equation};
+        let paint = |fragment, number: &str, blend| {
+            let pipeline_params = PipelineParams { color_blend: blend, alpha_blend: blend, ..Default::default() };
+            Paint::new(
+                GLARE_VS,
+                fragment,
+                MaterialParams { pipeline_params, uniforms: vec![UniformDesc::new(number, UniformType::Float1)], ..Default::default() },
+            )
+        };
+        let level = |k: u32| {
+            let t = render_target((w >> k).max(1), (h >> k).max(1));
+            t.texture.set_filter(FilterMode::Linear);
+            t
+        };
+        Ok(Self {
+            levels: (1..=6).map(level).collect(),
+            down: paint(GLARE_DOWN, "least", None)?,
+            up: paint(GLARE_UP, "much", Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)))?,
+        })
+    }
+
+    /// Put the glare of `scene` over what is on the screen.
+    fn draw(&self, scene: &Texture2D, much: f32) {
+        let whole = |picture: &Texture2D, size: Vec2| {
+            draw_texture_ex(picture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
+        };
+        let onto = |to: &RenderTarget, from: &Texture2D| {
+            let size = to.texture.size();
+            set_camera(&Camera2D { render_target: Some(to.clone()), ..Camera2D::from_display_rect(Rect::new(0.0, 0.0, size.x, size.y)) });
+            whole(from, size);
+        };
+        gl_use_material(&self.down);
+        self.down.set_uniform("least", 0.56f32);
+        let mut from = scene;
+        for to in &self.levels {
+            onto(to, from);
+            set_default_camera();
+            self.down.set_uniform("least", -1.0f32);
+            from = &to.texture;
+        }
+        gl_use_material(&self.up);
+        self.up.set_uniform("much", 1.0f32);
+        for k in (1..self.levels.len()).rev() {
+            onto(&self.levels[k - 1], &self.levels[k].texture);
+        }
+        set_default_camera();
+        self.up.set_uniform("much", much);
+        whole(&self.levels[0].texture, vec2(screen_width(), screen_height()));
+        gl_use_default_material();
+    }
 }
 
 fn enabled(o: &Options) -> bool {
@@ -22,9 +122,10 @@ fn needs_depth(o: &Options, moved: bool) -> bool {
 
 fn material() -> anyhow::Result<Paint> {
     use UniformType::{Float4, Mat4};
-    let uniforms = [("back", Mat4), ("last", Mat4), ("eye", Float4), ("sun", Float4), ("effects", Float4), ("viewport", Float4)]
-        .map(|(name, kind)| UniformDesc::new(name, kind))
-        .to_vec();
+    let uniforms =
+        [("back", Mat4), ("last", Mat4), ("eye", Float4), ("sun", Float4), ("effects", Float4), ("viewport", Float4), ("haze", Float4)]
+            .map(|(name, kind)| UniformDesc::new(name, kind))
+            .to_vec();
     Paint::new(
         "#version 150\nin vec3 position; uniform mat4 Projection, Model; void main(){ gl_Position=Projection*Model*vec4(position,1.0); }",
         include_str!("optics.glsl"),
@@ -94,25 +195,31 @@ impl Lens {
             Some((last, size)) if size == pixels => last,
             _ => {
                 self.scene = None;
+                self.glare = None;
                 matrix
             }
         }
     }
 
-    pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], clouds: &Texture2D, time: f32, dt: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], night: Night, clouds: &Texture2D, time: f32, dt: f32) {
         let (w, h) = screen::pixels();
-        if !enabled(o) || self.failed || w == 0 || h == 0 {
+        // (without the lens the lamps burn as well, they only do not dazzle)
+        let glare = night.windows > 0.0;
+        if !(enabled(o) || glare) || self.failed || w == 0 || h == 0 {
             self.scene = None;
+            self.glare = None;
             self.previous = None;
             return;
         }
         let matrix = camera.matrix();
         let last = self.previous_matrix(matrix, (w, h));
         let depth = needs_depth(o, last != matrix);
-        if !depth && !o.fxaa {
+        let lens = depth || o.fxaa;
+        if !lens && !glare {
             return;
         }
-        if self.shader.is_none() {
+        if lens && self.shader.is_none() {
             match material() {
                 Ok(shader) => self.shader = Some(shader),
                 Err(e) => {
@@ -135,27 +242,40 @@ impl Lens {
             return;
         }
         crate::perf::mark("resolve");
-        let shader = self.shader.as_ref().unwrap();
-        let focus = camera.position.distance(camera.target);
-        let shutter = if last == matrix { 0.0 } else { (1.0 / (120.0 * dt.max(0.001))).min(1.0) };
-        let drift = smr_game::clouds::Clouds::drift(time);
-        shader.set_texture("Depth", scene.render_pass.depth_texture.as_ref().unwrap().clone());
-        shader.set_texture("Clouds", clouds.clone());
-        shader.set_uniform("back", matrix.inverse());
-        shader.set_uniform("last", last);
-        shader.set_uniform("eye", camera.position.extend(focus));
-        shader.set_uniform("sun", Vec3::from(sun).extend([0., 4., 10.][o.volumetrics.min(2)]));
-        shader.set_uniform("effects", vec4(o.focus_blur, o.motion_blur * shutter, o.fog, o.fxaa as u8 as f32));
-        shader.set_uniform("viewport", vec4(1. / w as f32, 1. / h as f32, drift.x, drift.y));
-        gl_use_material(shader);
-        draw_texture_ex(
-            &scene.texture,
-            0.,
-            0.,
-            WHITE,
-            DrawTextureParams { dest_size: Some(vec2(screen_width(), screen_height())), ..Default::default() },
-        );
-        gl_use_default_material();
+        if let Some(shader) = self.shader.as_ref().filter(|_| lens) {
+            let focus = camera.position.distance(camera.target);
+            let shutter = if last == matrix { 0.0 } else { (1.0 / (120.0 * dt.max(0.001))).min(1.0) };
+            let drift = smr_game::clouds::Clouds::drift(time);
+            shader.set_texture("Depth", scene.render_pass.depth_texture.as_ref().unwrap().clone());
+            shader.set_texture("Clouds", clouds.clone());
+            shader.set_uniform("back", matrix.inverse());
+            shader.set_uniform("last", last);
+            shader.set_uniform("eye", camera.position.extend(focus));
+            shader.set_uniform("sun", Vec3::from(sun).extend([0., 4., 10.][o.volumetrics.min(2)]));
+            shader.set_uniform("effects", vec4(o.focus_blur, o.motion_blur * shutter, o.fog, o.fxaa as u8 as f32));
+            shader.set_uniform("viewport", vec4(1. / w as f32, 1. / h as f32, drift.x, drift.y));
+            let [r, g, b] = at_night([0.76, 0.84, 0.91], night.dark);
+            shader.set_uniform("haze", vec4(r, g, b, 1.0 - 0.85 * night.dark));
+            gl_use_material(shader);
+            draw_texture_ex(
+                &scene.texture,
+                0.,
+                0.,
+                WHITE,
+                DrawTextureParams { dest_size: Some(vec2(screen_width(), screen_height())), ..Default::default() },
+            );
+            gl_use_default_material();
+        }
+        if !glare {
+            self.glare = None;
+            return;
+        }
+        if self.glare.is_none() {
+            self.glare = Glare::new(w, h).map_err(|e| eprintln!("Glare: {e:#}")).ok();
+        }
+        if let Some(g) = &self.glare {
+            g.draw(&scene.texture, 0.42 * (night.windows * 4.0).min(1.0));
+        }
     }
 }
 

@@ -54,6 +54,7 @@ mod hopper;
 pub mod industries;
 pub mod installers;
 pub mod keys;
+pub mod lamps;
 pub mod landscape;
 pub mod lang;
 mod late_coach;
