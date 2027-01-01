@@ -722,6 +722,8 @@ void main() {
         foot = (foot + 0.3 * street.a * exp(-up / 260.0)) * (1.0 - 0.6 * flat_ * (1.0 - deck)) + 0.55 * deck * before;
         // what it stands on, where the ground falls away, is pale and has no lamp in front of it
         foot *= mix(1.0, smoothstep(-6.0, 6.0, high), weights.z);
+        // and the side of a platform is below its lamps
+        foot *= 1.0 - 0.6 * weights.z * (1.0 - flat_) * (1.0 - smoothstep(24.0, 30.0, high));
         vec3 wet = texture2D(tex0, uv).rgb * col.rgb * street.rgb * foot;
         // the glass is painted blue and only light can be added: leave that much blue out of it. And of
         // gaslight and bulbs some green, or their yellow turns to lemon on it

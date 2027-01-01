@@ -67,7 +67,7 @@ const FAINT: [Faint; 6] = [
         name: "depoteuro_envmsk.dds",
         size: 256,
         glass: 28..=255,
-        times: 4,
+        times: 3,
         windows: &[[194, 83, 227, 104], [143, 106, 157, 120], [143, 187, 155, 199]],
     },
     Faint {
@@ -218,7 +218,7 @@ mod tests {
         let mut levels = vec![Rgba { width: size, height: size, pixels: p }];
         assert!(number("DepotEURO_ENVMSK.dds", &mut levels));
         let at = |x: usize, y: usize| &levels[0].pixels[(y * size + x) * 4..][..4];
-        assert!(at(150, 110)[0] == 144 && at(150, 110)[3] >= 40);
+        assert!(at(150, 110)[0] == 108 && at(150, 110)[3] >= 40);
         assert_eq!(at(40, 200), [0; 4]);
         assert!(FAINT.iter().all(|f| f.windows.iter().all(|w| w[0] < w[2] && w[1] < w[3] && w[2].max(w[3]) < f.size)));
     }

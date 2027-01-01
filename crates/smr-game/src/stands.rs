@@ -122,9 +122,9 @@ fn lamps(model: &crate::model::Model) -> Vec<Vec3> {
 fn posts(assets: &Assets, nif: &str) -> Vec<Vec3> {
     const HIGH: f32 = 25.0;
     let places: &[[f32; 2]] = match nif.to_ascii_lowercase().as_str() {
-        "depoteuro.nif" => &[[64.0, 122.0]],
-        "stationeuro.nif" => &[[64.0, 118.0], [64.0, -52.0]],
-        "terminaleuro.nif" => &[[64.0, 22.0], [64.0, -66.0]],
+        "depoteuro.nif" => &[[72.0, 118.0], [72.0, -74.0]],
+        "stationeuro.nif" => &[[72.0, 112.0], [72.0, -46.0]],
+        "terminaleuro.nif" => &[[72.0, 20.0], [72.0, -66.0]],
         _ => &[],
     };
     places.iter().filter(|_| assets.is_stock(nif)).map(|p| vec3(p[0], p[1], HIGH)).collect()
@@ -809,6 +809,6 @@ mod tests {
         let assets = Assets::open(&crate::world::install_dir()).unwrap();
         let of = |nif: &str| (lamps(&crate::model::Model::load(&assets, nif).unwrap()).len(), posts(&assets, nif).len());
         assert_eq!(["DepotUS.nif", "StationUS.nif", "TerminalUS.nif"].map(of), [(1, 0), (4, 0), (2, 0)]);
-        assert_eq!(["DepotEuro.nif", "StationEuro.nif", "TerminalEuro.nif"].map(of), [(0, 1), (0, 2), (0, 2)]);
+        assert_eq!(["DepotEuro.nif", "StationEuro.nif", "TerminalEuro.nif"].map(of), [(0, 2), (0, 2), (0, 2)]);
     }
 }

@@ -73,13 +73,16 @@ pub fn inside(plot: &Plot, p: Vec2, near: f32) -> bool {
     plot[0].distance_squared(plot[2]) > 1.0 && (0..4).all(|k| away(plot, k).dot(p - plot[k]) < near)
 }
 
+/// Those on a platform are so much higher, above the heads of a crowd and its doors.
+pub const TALLER: f32 = 20.0;
+
 /// Where the light of a lantern is.
 pub fn light(foot: Vec3) -> Vec3 {
     foot + Vec3::Z * LIGHT
 }
 
-/// Posts of cast iron, each with a lantern of four panes and a roof.
-pub fn posts(feet: &[Vec3]) -> Option<Mesh> {
+/// Posts of cast iron, each with a lantern of four panes and a roof, `taller` than those in the streets.
+pub fn posts(feet: &[Vec3], taller: f32) -> Option<Mesh> {
     const IRON: [f32; 3] = [0.10, 0.115, 0.105];
     const GLASS: [f32; 3] = [0.56, 0.57, 0.52];
     // the half width at a height, up to the next one, and what that piece is of
@@ -94,6 +97,7 @@ pub fn posts(feet: &[Vec3]) -> Option<Mesh> {
                 let color = Color::new(c[0] * shade, c[1] * shade, c[2] * shade, 1.0);
                 let first = mesh.vertices.len() as u16;
                 for (s, (z, wide)) in [(side, pair[0]), (side + 1, pair[0]), (side + 1, pair[1]), (side, pair[1])] {
+                    let z = if z > 5.0 { z + taller } else { z };
                     mesh.vertices.push(Vertex::new2(*foot + (turn(s) * wide).extend(z), Vec2::ZERO, color));
                 }
                 mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));

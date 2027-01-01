@@ -237,7 +237,8 @@ impl Streets {
             let lanterns = match station {
                 Some(s) => {
                     let own = s.lamps.iter().map(|&l| l - (smr_game::lanterns::light(l) - l));
-                    own.chain(s.posts.iter().filter(|_| posts).copied()).collect()
+                    let taller = Vec3::Z * smr_game::lanterns::TALLER;
+                    own.chain(s.posts.iter().filter(|_| posts).map(|&p| p + taller)).collect()
                 }
                 None if posts => smr_game::lanterns::places(plots, &others, monuments, lamps.share, world),
                 None => Vec::new(),
@@ -265,7 +266,13 @@ impl Streets {
                 };
                 // (a station's own lamps have posts in its model)
                 let ours = station.map_or(0, |s| s.lamps.len());
-                let posts = lanterns[ours..].chunks(24).filter_map(smr_game::lanterns::posts).collect();
+                let posts = match station {
+                    Some(s) if lanterns.len() > ours => {
+                        smr_game::lanterns::posts(&s.posts, smr_game::lanterns::TALLER).into_iter().collect()
+                    }
+                    Some(_) => Vec::new(),
+                    None => lanterns.chunks(24).filter_map(|l| smr_game::lanterns::posts(l, 0.0)).collect(),
+                };
                 let seen = Dots { low, wide, high, bright };
                 (key, Town { lanterns, posts, ..Town::new(seen, &dots, &feet, world) })
             });
