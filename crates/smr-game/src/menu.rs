@@ -508,18 +508,31 @@ pub enum Choice {
     Exit,
 }
 
-/// Main menu items (titles and help lines from the original, but for the mods, which are ours), and whether
-/// this game has them.
-const ITEMS: [(&str, &str, bool); 9] = [
-    ("Tutorial", "Start the tutorial, which gives you a brief overview of how to play Railroads!", true),
-    ("Single Player", "Start a single-player game of Railroads!", true),
-    ("Load Game", "Load a previously saved game.", true),
-    ("Multiplayer", "Start a multiplayer game of Railroads!", false),
-    ("Options", "Change your gameplay settings, controls, sound, and video options.", true),
-    ("Mods & Maps", "Add engines, skins and maps made by other players.", true),
-    ("Hall of Fame", "View your high scores.", true),
-    ("Credits", "See the people who created this fine piece of computer gaming.", true),
-    ("Exit", "Exit to Windows.", true),
+/// What a button of the main menu does.
+#[derive(Clone, Copy)]
+enum Action {
+    Tutorial,
+    SinglePlayer,
+    LoadGame,
+    Options,
+    Mods,
+    HallOfFame,
+    Credits,
+    Exit,
+}
+
+/// Main menu items (titles and help lines from the original, but for the mods, which are ours), and what
+/// each does; none for what this game does not have.
+const ITEMS: [(&str, &str, Option<Action>); 9] = [
+    ("Tutorial", "Start the tutorial, which gives you a brief overview of how to play Railroads!", Some(Action::Tutorial)),
+    ("Single Player", "Start a single-player game of Railroads!", Some(Action::SinglePlayer)),
+    ("Load Game", "Load a previously saved game.", Some(Action::LoadGame)),
+    ("Multiplayer", "Start a multiplayer game of Railroads!", None),
+    ("Options", "Change your gameplay settings, controls, sound, and video options.", Some(Action::Options)),
+    ("Mods & Maps", "Add engines, skins and maps made by other players.", Some(Action::Mods)),
+    ("Hall of Fame", "View your high scores.", Some(Action::HallOfFame)),
+    ("Credits", "See the people who created this fine piece of computer gaming.", Some(Action::Credits)),
+    ("Exit", "Exit to Windows.", Some(Action::Exit)),
 ];
 
 const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"), " (railroads-re experimental)");
@@ -555,9 +568,9 @@ pub fn page(film: &mut Reel, tex: &mut ui::UiTex, mouse: Vec2) -> (bool, Option<
     let frame = Rect::new((sw * 60.0 / 1024.0).round(), top, wide + 50.0, 33.0 + ITEMS.len() as f32 * step);
     reports::skin(tex, "featuretrain/topwindow.tga", frame, [51.0; 4], Fill::Tile, WHITE);
     let mut over = None;
-    for (i, &(title, _, on)) in ITEMS.iter().enumerate() {
+    for (i, &(title, _, action)) in ITEMS.iter().enumerate() {
         let r = Rect::new(frame.x + 25.0, frame.y + 24.0 + i as f32 * step, wide, 28.0);
-        ui::push(r, title, 22.0, Face::Normal, on, mouse);
+        ui::push(r, title, 22.0, Face::Normal, action.is_some(), mouse);
         tips::over(r, mouse, tips::says(ITEMS[i].1));
         if r.contains(mouse) {
             over = Some(i);
@@ -624,7 +637,7 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         });
         let (seen, over) = page(reel, tex, if options_open.is_none() { mouse } else { vec2(-1.0, -1.0) });
         let click = !fresh && is_mouse_button_pressed(MouseButton::Left);
-        let picked = over.filter(|&i| ITEMS[i].2 && click);
+        let picked = over.filter(|_| click).and_then(|i| ITEMS[i].2);
         if options_open.is_none()
             && opts.check_updates
             && !crate::monkey::on()
@@ -656,26 +669,30 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         popmenu::show(tex);
         tips::show(mouse, tex);
         match picked {
-            Some(0) => return Choice::Tutorial,
-            Some(1) => return Choice::SinglePlayer,
-            Some(2) => return Choice::LoadGame,
-            Some(4) => options_open = Some(opts.open()),
-            Some(5) => {
+            Some(Action::Tutorial) => return Choice::Tutorial,
+            Some(Action::SinglePlayer) => return Choice::SinglePlayer,
+            Some(Action::LoadGame) => return Choice::LoadGame,
+            Some(Action::Options) => options_open = Some(opts.open()),
+            Some(Action::Mods) => {
+                options_open = Some(opts.open());
+                crate::options::show_mods();
+            }
+            Some(Action::HallOfFame) => {
                 check = None;
                 *film = None;
                 crate::fame::hall(tex).await;
                 fresh = true;
                 continue;
             }
-            Some(6) => {
+            Some(Action::Credits) => {
                 check = None;
                 *film = None;
                 crate::fame::credits(install, tex).await;
                 fresh = true;
                 continue;
             }
-            Some(8) => return Choice::Exit,
-            _ => {}
+            Some(Action::Exit) => return Choice::Exit,
+            None => {}
         }
         frame += u32::from(seen);
         if crate::fame::shot(frame) {
