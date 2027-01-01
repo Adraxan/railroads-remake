@@ -95,7 +95,7 @@ colour it has depends on the year and the region.
   `streets.rs`
 - **Also changes:** `panes.rs`, `render_model.rs`, `meshes.rs`, `scene3d.rs`, `stands.rs`, `main.rs`
 - **Commits:** `8adf78c`, `3d943ca`, `f390490`, `651a3d0`, `0363e8b`, `e74b734`, `d4ae49e`, `083bb87`, `004cce5`, `cf0476d`, `dbf23d9`,
-  `331b4ef`, `9754af8`, `cb319cb`, `3ae28d0`, `9a7aa21`, `51b14be`, `577e880`, `666b75f`, `eb4bffe`, `4c88f1b`
+  `331b4ef`, `9754af8`, `cb319cb`, `3ae28d0`, `9a7aa21`, `51b14be`, `577e880`, `666b75f`, `eb4bffe`, `4c88f1b`, `ce0fc11`
 
 **Credit:** the positions of the headlights and the look of a lamp are by Kevin Hallmark. If you take over commit `eb4bffe`, please add this
 line at the end of the commit message, so that GitHub lists Kevin as co-author:
@@ -128,6 +128,6 @@ building is drawn beside the track, and up to three houses are left out of the p
 
 - **Switch:** Options → Style → Detailed Towns
 - **Changes:** `stands.rs`, `actors.rs`, `model.rs`, `main.rs`
-- **Commits:** `e7a86d3`, `2575cb8`
+- **Commits:** `e7a86d3`, `2575cb8`, `e487bf9`
 
 More about the code: [How the lights and towns work](night.md)

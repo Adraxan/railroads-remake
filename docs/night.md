@@ -55,7 +55,7 @@ All files are in `crates/smr-game/src`.
 
 | Part | How it works | File |
 |---|---|---|
-| Lit windows | The game has a mask for each building that shows which parts reflect. Only the window panes do, so the mask tells where the windows are. Each window gets its own number, which decides whether it is lit. | `panes.rs` |
+| Lit windows | The game has a mask for each building that shows which parts reflect. Only the window panes do, so the mask tells where the windows are. Each window gets its own number, which decides whether it is lit. Many houses use the same part of their texture on every floor, so each piece of wall has a number too. Otherwise the same windows would be lit on all floors. | `panes.rs` |
 | Light on the streets | Each town has one small image of its light, seen from above. It is drawn onto the ground and recalculated when the town changes. Walls block the light. | `streets.rs` |
 | Street lamps | Their number depends on the year and the size of the town. From far away each lamp is drawn as a small point. | `lanterns.rs` |
 | Headlights | A table says where the lamps are on each engine. The table and the look of a lamp are by Kevin Hallmark. The light follows the track. | `engine_lamps.rs`, `headlights.rs` |
