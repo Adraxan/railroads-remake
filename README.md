@@ -1,93 +1,16 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-    <img src="docs/images/logo.svg" width="460" alt="railroads-re">
-  </picture>
-</p>
+# railroads-re, modified version
 
-> A version of [**railroads-re**](https://github.com/gluchy1/railroads-remake) Extended with lit nights, shining signals and report pages of
-> smoked glass, true to the year of the game: [**what is new**](docs/night.md). The downloads below are those of the original project.
->
-> **Made by** Adraxan (direction, artistic choices, play testing) and Claude, an AI by Anthropic (code), with reviews by Gemini, an AI by
-> Google. Dynamic lighting, weather and optics are by [Kevin Hallmark](https://github.com/gluchy1/railroads-remake/pull/123), the remake
-> itself by [gluchy1 and its contributors](https://github.com/gluchy1/railroads-remake/graphs/contributors).
+## Credits
 
-**railroads-re** is an open-source remake of Sid Meier's Railroads! (2006) by Firaxis Games, written in Rust. It runs on Windows,
-macOS and Linux and needs the files of the original game.
+- [**gluchy1**](https://github.com/gluchy1/railroads-remake): the remake itself
+- [**Kevin Hallmark**](https://github.com/gluchy1/railroads-remake/pull/123): dynamic lighting, weather and optics, interface scale, macOS
+  display modes, camera controls
+- **Adraxan**: direction, artistic choices and play testing of this version
+- **Claude**, an AI by Anthropic: code of this version
+- **Gemini**, an AI by Google: reviews of this version
 
-There are two versions:
-
-- **Classic** follows the rules of the original game with patch 1.1.
-- **Extended** is Classic with mod support, custom maps, larger maps, up to 10 AI players and configurable rules. See the
-  [**full list of changes**](docs/extended.md).
-
-## Download
-
-You need the original game. On Windows, use the Steam, GOG or disc version. On a Mac, install the Mac version from Steam.
-On Linux, install the Windows version with Steam Play.
-
-| | Windows | macOS | Linux |
-|---|---|---|---|
-| **Classic** | [Download](../../releases/latest/download/Railroads-RE-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-macos.zip) | [x86-64](../../releases/latest/download/Railroads-RE-linux.tar.gz), [ARM64](../../releases/latest/download/Railroads-RE-linux-arm64.tar.gz) |
-| **Extended** | [Download](../../releases/latest/download/Railroads-RE-Extended-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-Extended-macos.zip) | [x86-64](../../releases/latest/download/Railroads-RE-Extended-linux.tar.gz), [ARM64](../../releases/latest/download/Railroads-RE-Extended-linux-arm64.tar.gz) |
-
-If you are not sure which one to get, start with Classic. Extended is experimental and less tested. You can have both.
-The Linux version is new. Please [report](../../issues/new/choose) what does not work.
-
-The downloads are not signed, so Windows and macOS block them the first time. The
-[**installation guide**](docs/getting-the-game-data.md) shows what to click. The keys are listed in
-[**Controls**](docs/controls.md). All versions are on the [**Releases**](../../releases) page.
-
-<p align="center">
-  <img src="docs/images/a4.jpg" width="820" alt="A blue A4 express engine leaves a British town">
-</p>
-
-<p align="center">
-  <img src="docs/images/route.jpg" width="270" alt="Choosing the stops of a new train">
-  <img src="docs/images/mods.jpg" width="270" alt="The list of mods in the options">
-  <img src="docs/images/rivals.jpg" width="270" alt="A game against ten computer rivals">
-</p>
-
-*The blue engine is from the SMRI mod.*
-
-The Mac Steam installation includes the opening films, animated menu and holiday map.
-Choose *A Tycoon's Tale* in Scenario Setup to play the holiday map.
-
-## Mods
-
-Extended supports mods that add new engines, cars, goods and industries, or replace the models, textures and sounds of the game.
-It can also play custom maps made for the original game.
-
-To install a mod, extract it into its own folder in the mods folder. Custom maps can stay packed as `.7z` files.
-If the mod is an installer, such as SMR Intercontinental, put its `.exe` file there. The game loads the mod straight from
-that file, so you don't have to install it.
-
-| System | Mods folder |
-|---|---|
-| Windows | `C:\Users\<name>\Documents\railroads-re-experimental\mods` |
-| macOS, Linux | `~/Documents/railroads-re-experimental/mods` |
-
-It should look like this:
-
-```
-mods/
-├── SomeMod/
-│   ├── CustomAssets/
-│   └── Lists/
-├── SomeModSetup.exe
-└── SomeMap.7z
-```
-
-Turn mods on or off in *Mods & Maps* in the main menu. Changes apply to the next game. Custom maps are under *Player Maps* when
-you start a new game.
-
-To create your own mod, see the [**modding guide**](docs/modding.md).
-
-## Known limitations
-
-- No multiplayer
-- No guided tutorial
-- English only
+This is a modified version of [railroads-re](https://github.com/gluchy1/railroads-remake), changed since 31 December 2026. It is not the original
+project: please do not report its faults there. The changes are listed in [docs/night.md](docs/night.md).
 
 ## Copyright
 
@@ -107,10 +30,3 @@ play, which you can buy on [**Steam**](https://store.steampowered.com/app/7600/)
 
 The source code is licensed under the [**GNU General Public License v3.0**](LICENSE). Third-party code is listed in
 [**THIRD-PARTY-NOTICES**](THIRD-PARTY-NOTICES.txt).
-
-## Contributing
-
-Bug reports and pull requests are welcome. Press `Ctrl`+`B` in the game to create a bug report and attach it to a
-[**new issue**](../../issues/new/choose). Before you change the code, read [**CONTRIBUTING**](CONTRIBUTING.md).
-
-[![CI](https://github.com/gluchy1/railroads-remake/actions/workflows/ci.yml/badge.svg?branch=next)](https://github.com/gluchy1/railroads-remake/actions/workflows/ci.yml)

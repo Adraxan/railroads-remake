@@ -60,7 +60,9 @@ No file of the original game is changed or included, and no picture was added: a
 
 ## How this was made
 
-The code of these additions was written by Claude, an AI by Anthropic. The direction, the artistic choices and the play testing are by
-Adraxan. Gemini, an AI by Google, reviewed the code, pictures and films, and found a good part of the bugs; it wrote none of the code.
-No picture was made by an AI. Dynamic lighting, weather and optics are by Kevin Hallmark
-([pull request 123](https://github.com/gluchy1/railroads-remake/pull/123)), the remake itself is by gluchy1 and its contributors.
+The remake itself is by gluchy1 and its contributors. Dynamic lighting, weather and optics are by Kevin Hallmark
+([pull request 123](https://github.com/gluchy1/railroads-remake/pull/123)).
+
+For the additions described here, the direction, the artistic choices and the play testing are by Adraxan. The code was written by Claude,
+an AI by Anthropic. Gemini, an AI by Google, reviewed the code, pictures and films, and found a good part of the bugs; it wrote none of the
+code. No picture was made by an AI.
