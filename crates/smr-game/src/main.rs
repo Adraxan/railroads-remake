@@ -3586,6 +3586,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         smr_game::light::set_direction(sun);
         // station buildings and signals
+        smr_game::fx::set_wind(opts.grand.then(|| chimneys::way(wind)));
         let mut small: Vec<(String, Mat4)> = Vec::new();
         let mut stand: Vec<(usize, Mat4)> = Vec::new();
         // the track a buffer stop belongs to shares its colour

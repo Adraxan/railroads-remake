@@ -265,7 +265,7 @@ struct Wind {
 }
 
 /// Which way the wind blows: as the clouds drift, a little to one side or the other for some minutes.
-fn way(time: f32) -> Vec2 {
+pub fn way(time: f32) -> Vec2 {
     // (their picture has south below)
     let clouds = (smr_game::clouds::Clouds::drift(0.0) - smr_game::clouds::Clouds::drift(1.0)) * vec2(1.0, -1.0);
     let turned = 0.55 * (time * 0.013).sin() + 0.3 * (time * 0.031 + 1.0).sin();
