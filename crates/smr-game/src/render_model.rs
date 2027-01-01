@@ -716,8 +716,10 @@ void main() {
         lit *= weights.x;
         foot = (foot + 0.3 * street.a * exp(-up / 260.0)) * (1.0 - 0.6 * abs(normalize(nrm).z));
         vec3 wet = texture2D(tex0, uv).rgb * col.rgb * street.rgb * foot;
-        // the glass is painted blue and only light can be added: leave that much blue out of it
-        c = max(c - vec3(0.0, 0.03, 0.22) * close, 0.0);
+        // the glass is painted blue and only light can be added: leave that much blue out of it. And of
+        // gaslight and bulbs some green, or their yellow turns to lemon on it
+        float lemon = smoothstep(0.52, 0.72, c.g / max(c.r, 0.01)) * (1.0 - 0.5 * smoothstep(0.84, 0.96, c.g / max(c.r, 0.01)));
+        c = max(c * (1.0 - 0.1 * lemon) - vec3(0.0, mix(0.03 * close, 0.13 * mix(0.6, 1.0, close), lemon), 0.22 * close), 0.0);
         frag = vec4(c * lit * (pane + mix(0.4, 0.07, close) * wall) + wet, 1.0);
         return;
     }
