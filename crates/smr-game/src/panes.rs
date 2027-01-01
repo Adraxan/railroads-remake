@@ -27,9 +27,88 @@ fn whole(levels: &mut Vec<Rgba>) {
     }
 }
 
+/// A mask that knows its windows as well, but hardly brighter than the stone and the dirt around them.
+struct Faint {
+    name: &'static str,
+    /// It is as wide and high as this; another one of that name is a mod's.
+    size: usize,
+    /// How bright glass is in it, and how many times too dark.
+    glass: std::ops::RangeInclusive<u8>,
+    times: u8,
+    /// Where the windows are: left, top, right, bottom.
+    windows: &'static [[usize; 4]],
+}
+
+/// Those of the stations.
+#[rustfmt::skip]
+const FAINT: [Faint; 6] = [
+    Faint {
+        name: "depotus_envmsk.dds",
+        size: 512,
+        glass: 45..=255,
+        times: 1,
+        windows: &[[54, 92, 67, 119], [22, 92, 35, 119], [85, 92, 98, 119], [177, 21, 193, 46], [222, 93, 234, 118], [283, 93, 295, 118], [252, 93, 264, 118], [260, 21, 273, 47], [126, 21, 139, 47], [74, 21, 87, 47]],
+    },
+    Faint {
+        name: "stationus_envmsk.dds",
+        size: 256,
+        glass: 26..=255,
+        times: 4,
+        windows: &[[68, 54, 80, 62], [68, 70, 80, 78], [68, 87, 80, 95], [22, 41, 33, 45], [22, 54, 33, 62], [22, 70, 33, 78], [22, 86, 33, 94], [22, 102, 33, 110], [22, 168, 33, 172], [228, 9, 236, 21], [198, 9, 205, 21], [167, 178, 173, 188], [182, 178, 188, 188], [197, 178, 203, 188]],
+    },
+    Faint {
+        name: "terminalus_envmsk.dds",
+        size: 256,
+        glass: 28..=255,
+        times: 3,
+        windows: &[[14, 212, 19, 219], [28, 212, 33, 219], [53, 212, 58, 219], [67, 212, 72, 219], [101, 212, 106, 219], [114, 212, 119, 219], [143, 212, 148, 219], [157, 212, 162, 219], [186, 212, 191, 219], [199, 212, 204, 219]],
+    },
+    Faint {
+        name: "depoteuro_envmsk.dds",
+        size: 256,
+        glass: 28..=255,
+        times: 4,
+        windows: &[[194, 83, 227, 104], [143, 106, 157, 120], [143, 187, 155, 199]],
+    },
+    Faint {
+        name: "stationeuro_envmsk.dds",
+        size: 512,
+        glass: 26..=255,
+        times: 4,
+        windows: &[[20, 22, 34, 39], [52, 22, 66, 39], [85, 22, 99, 39], [267, 160, 281, 177], [297, 160, 311, 177], [327, 160, 341, 177], [329, 376, 343, 393], [398, 376, 412, 393], [329, 425, 343, 442], [398, 425, 412, 442], [141, 121, 167, 200]],
+    },
+    Faint {
+        name: "terminaleuro_envmsk.dds",
+        size: 1024,
+        glass: 20..=33,
+        times: 5,
+        windows: &[[70, 129, 89, 159], [113, 129, 132, 159], [246, 129, 265, 159], [289, 129, 308, 159], [423, 410, 442, 442], [629, 410, 648, 442], [402, 640, 421, 672], [444, 643, 463, 672], [392, 888, 411, 916], [497, 888, 516, 916], [558, 888, 577, 916], [798, 368, 817, 401], [941, 368, 960, 401], [798, 468, 817, 501], [941, 468, 960, 501], [791, 644, 810, 670], [942, 644, 961, 670], [423, 548, 442, 606]],
+    },
+];
+
+/// Leave only the windows in a mask like that, as bright as in the others. How large one can be then, if it is one.
+fn clear_up(name: &str, levels: &mut Vec<Rgba>) -> Option<usize> {
+    let first = levels.first_mut()?;
+    let known = FAINT.iter().find(|f| f.name.eq_ignore_ascii_case(name) && [first.width, first.height] == [f.size; 2])?;
+    for (k, p) in first.pixels.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (k % known.size, k / known.size);
+        let bright = p[0].max(p[1]).max(p[2]);
+        let within = known.windows.iter().any(|w| (w[0]..=w[2]).contains(&x) && (w[1]..=w[3]).contains(&y));
+        // (the bars belong to the window too)
+        p[..3].fill(match within {
+            true if known.glass.contains(&bright) => bright.saturating_mul(known.times),
+            true => PANE,
+            false => 0,
+        });
+    }
+    levels.truncate(1);
+    Some(usize::MAX / 64)
+}
+
 /// Write the numbers of the windows into the alpha of the mask, 40 to 255, and 0 far from any.
 /// Whether there are any.
-pub fn number(levels: &mut Vec<Rgba>) -> bool {
+pub fn number(name: &str, levels: &mut Vec<Rgba>) -> bool {
+    let largest = clear_up(name, levels).unwrap_or(LARGEST);
     whole(levels);
     let Some(first) = levels.first_mut() else { return false };
     let (w, h) = (first.width as i32, first.height as i32);
@@ -59,7 +138,7 @@ pub fn number(levels: &mut Vec<Rgba>) -> bool {
                 }
             }
         }
-        if window.len() <= LARGEST * (finer * finer) as usize {
+        if window.len() <= largest * (finer * finer) as usize {
             let number = 40 + ((start as u32).wrapping_mul(2654435761) >> 16) % 216;
             window.iter().for_each(|&n| of[n] = number as u8);
             edge.extend(window);
@@ -117,7 +196,7 @@ mod tests {
             }
         }
         let mut levels = vec![Rgba { width: w, height: h, pixels: p }];
-        number(&mut levels);
+        number("", &mut levels);
         // down to one dot
         assert!(levels.windows(2).all(|l| l[1].width == (l[0].width / 2).max(1) && l[1].pixels.len() == l[1].width * l[1].height * 4));
         assert_eq!(levels.last().map(|l| (l.width, l.height)), Some((1, 1)));
@@ -126,5 +205,21 @@ mod tests {
         assert_eq!((at(10, 10), at(12, 11)), (at(14, 13), at(10, 10)));
         assert_ne!(at(10, 10), at(40, 10));
         assert_eq!((at(8, 10), at(28, 30)), (at(10, 10), 0));
+    }
+
+    /// Of a station's faint mask only the glass counts, not the stains beside it.
+    #[test]
+    fn stations_have_windows_where_they_are() {
+        let size = 256;
+        let mut p = vec![0u8; size * size * 4];
+        let mut put = |x: usize, y: usize, v: u8| p[(y * size + x) * 4..][..3].fill(v);
+        (105..120).for_each(|y| (144..157).for_each(|x| put(x, y, 36)));
+        (30..60).for_each(|x| put(x, 200, 60));
+        let mut levels = vec![Rgba { width: size, height: size, pixels: p }];
+        assert!(number("DepotEURO_ENVMSK.dds", &mut levels));
+        let at = |x: usize, y: usize| &levels[0].pixels[(y * size + x) * 4..][..4];
+        assert!(at(150, 110)[0] == 144 && at(150, 110)[3] >= 40);
+        assert_eq!(at(40, 200), [0; 4]);
+        assert!(FAINT.iter().all(|f| f.windows.iter().all(|w| w[0] < w[2] && w[1] < w[3] && w[2].max(w[3]) < f.size)));
     }
 }

@@ -69,7 +69,7 @@ fn before(plot: &Plot) -> Vec<[Vec2; 3]> {
 }
 
 /// Whether a point is on a plot, or that near to it. A model without a size is nowhere.
-pub(crate) fn inside(plot: &Plot, p: Vec2, near: f32) -> bool {
+pub fn inside(plot: &Plot, p: Vec2, near: f32) -> bool {
     plot[0].distance_squared(plot[2]) > 1.0 && (0..4).all(|k| away(plot, k).dot(p - plot[k]) < near)
 }
 

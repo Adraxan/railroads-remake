@@ -3872,8 +3872,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     let year = game.calendar.year as i32;
                     // (lanterns make way for track, and lamps change by and by)
                     // (lanterns also make way for track)
-                    let of = stands_for((town_plots.2, m.town, m.track_key, year / 5, m.grand));
-                    s.light(of, &m.houses, &town_plots.1, &m.monuments, &game.world, year, m.grand);
+                    m.light_stations();
+                    let of = stands_for((town_plots.2, m.town, m.track_key, year / 5, m.grand, m.lit.0));
+                    s.light(of, &m.houses, &town_plots.1, &m.monuments, &m.lit.1, &game.world, year, m.grand);
                     s.draw_posts(&camera);
                 }
             } else if !opts.lamps {
@@ -3923,6 +3924,16 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                         let [r, g, b] = light.color.map(|c| streets::WALLS * c * atmosphere.night() * afar);
                         let before = streets.as_ref().and_then(|s| s.as_ref()?.walls());
                         city.draw_lit(matrix, camera.position, atmosphere.night(), period::windows(year), [r, g, b, light.aura], before);
+                        if let Some(stations) = &m.lit.2 {
+                            stations.draw_lit(
+                                matrix,
+                                camera.position,
+                                atmosphere.night(),
+                                period::windows(year),
+                                [r, g, b, light.aura],
+                                before,
+                            );
+                        }
                         if let Some(Some(s)) = &streets {
                             s.draw(&camera, &light, atmosphere.night(), (shadows.texture(), shadows.matrix()));
                         }
@@ -4584,6 +4595,8 @@ struct Models {
     track_key: u64,
     /// The trees in the towns, and the houses, track and years they are for.
     avenues: (u64, Option<smr_game::render_model::Instanced>),
+    /// The stations that shine at night: for which version of them all, what they are, and their light.
+    lit: (Option<usize>, Vec<smr_game::stands::Lit>, Option<smr_game::render_model::Instanced>),
     rows: Rows,
     /// The engines, tenders and wagons in view this frame.
     vehicles_now: Vec<Vehicle>,
@@ -4719,6 +4732,7 @@ impl Models {
             ghost_key: 0,
             track_key: u64::MAX,
             avenues: (0, None),
+            lit: (None, Vec::new(), None),
             rows: Rows::default(),
             vehicles_now: Vec::new(),
             lamps: Vec::new(),
@@ -5575,6 +5589,31 @@ impl Models {
             }
         }
         self.cache.draw(solid);
+    }
+
+    /// Find out which stations shine at night, whenever one of them has changed.
+    fn light_stations(&mut self) {
+        if self.lit.0.replace(self.stands.version) == Some(self.stands.version) {
+            return;
+        }
+        let all = self.stands.lit();
+        let same = |a: &smr_game::stands::Lit, b: &smr_game::stands::Lit| a.nif == b.nif && a.root == b.root;
+        if self.lit.1.len() != all.len() || !all.iter().zip(&self.lit.1).all(|(a, b)| same(a, b)) {
+            let mut groups: Vec<InstGroup> = Vec::new();
+            for s in &all {
+                let nif = format!("{}|1", s.nif);
+                let rows = s.root.transpose();
+                let rows = [rows.x_axis, rows.y_axis, rows.z_axis].map(|r| r.to_array());
+                let one = smr_game::clutter::Instance { rows, tint: [1.0, 1.0, 1.0, -1.0] };
+                match groups.iter_mut().find(|g| g.nif == nif) {
+                    Some(g) => g.instances.push(one),
+                    None => groups.push(InstGroup { nif, instances: vec![one], shading: InstShading::City }),
+                }
+            }
+            self.lit.2 = (!groups.is_empty()).then(|| self.cache.instanced(&self.assets, &groups)).flatten();
+            self.lit.2.iter_mut().for_each(|i| i.platforms = true);
+        }
+        self.lit.1 = all;
     }
 
     /// The lamps of the cars at night, seen through their windows.

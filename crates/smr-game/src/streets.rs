@@ -191,47 +191,81 @@ impl Streets {
 
     /// Light the streets of the towns, if anything changed: `of` stands for all that matters. A few at a
     /// time, as rivals lay track all the time. `towns`: the ground of the `houses`. `posts`: there are
-    /// lanterns in them.
+    /// lanterns in them. `stations`: each is lit like a small town.
     pub fn light(
         &mut self,
         of: u64,
         houses: &[Vec<(Rc<Solid>, Mat4)>],
         towns: &[Vec<Plot>],
         monuments: &[Vec<usize>],
+        stations: &[smr_game::stands::Lit],
         world: &World,
         year: i32,
         posts: bool,
     ) {
         const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(2);
-        let first = self.towns.len() != towns.len();
-        if first {
-            self.towns = towns.iter().map(|_| None).collect();
-            self.todo.clear();
+        let first = self.towns.len() < towns.len();
+        let count = towns.len() + stations.len();
+        while self.towns.len() > count {
+            let gone = self.towns.pop().flatten().map(|t| (t.1.seen.low, t.1.seen.end()));
+            self.onto_walls(self.towns.len(), gone, world);
         }
+        self.towns.resize_with(count, || None);
         if self.of.replace(of) != Some(of) {
-            for k in 0..towns.len() {
+            for k in 0..count {
                 if !self.todo.contains(&k) {
                     self.todo.push_back(k);
                 }
             }
         }
+        if self.todo.is_empty() {
+            return;
+        }
+        let ground: Vec<Vec<Plot>> = towns.iter().cloned().chain(stations.iter().map(|s| vec![s.plot])).collect();
         let start = std::time::Instant::now();
         while first || start.elapsed() < AT_ONCE {
             let Some(k) = self.todo.pop_front() else { return };
-            let (Some(all), Some(plots), Some(monuments)) = (houses.get(k), towns.get(k), monuments.get(k)) else { continue };
-            let others = smr_game::paving::neighbours(towns, k, OUT + 40.0);
+            let Some(plots) = ground.get(k) else { continue };
+            let others = smr_game::paving::neighbours(&ground, k, OUT + 40.0);
             // (every five years is often enough)
-            let lamps = crate::period::streets(year - year.rem_euclid(5), plots.len());
-            let lanterns = if posts { smr_game::lanterns::places(plots, &others, monuments, lamps.share, world) } else { Vec::new() };
+            let year = year - year.rem_euclid(5);
+            let station = k.checked_sub(towns.len()).map(|k| &stations[k]);
+            let none = Vec::new();
+            let monuments = monuments.get(k).filter(|_| station.is_none()).unwrap_or(&none);
+            // (a railway has good lamps, in a village as well)
+            let lamps = crate::period::streets(year, if station.is_some() { usize::MAX } else { plots.len() });
+            let lanterns = match station {
+                Some(s) => {
+                    let own = s.lamps.iter().map(|&l| l - (smr_game::lanterns::light(l) - l));
+                    own.chain(s.posts.iter().filter(|_| posts).copied()).collect()
+                }
+                None if posts => smr_game::lanterns::places(plots, &others, monuments, lamps.share, world),
+                None => Vec::new(),
+            };
             // most towns are as they were
             let key = key(plots, &others, &lanterns, &lamps, world);
             if self.towns[k].as_ref().is_some_and(|t| t.0 == key) {
                 continue;
             }
             let before = self.towns[k].take().map(|t| (t.1.seen.low, t.1.seen.end()));
-            self.towns[k] = picture(plots, &others, monuments, &lanterns, &lamps).map(|(low, wide, high, dots, bright)| {
-                let feet: Vec<Vec3> = all.iter().zip(plots).map(|(h, p)| ((p[0] + p[2]) * 0.5).extend(h.1.w_axis.z)).collect();
-                let posts = lanterns.chunks(24).filter_map(smr_game::lanterns::posts).collect();
+            self.towns[k] = picture(plots, &others, monuments, &lanterns, &lamps).map(|(low, wide, high, mut dots, bright)| {
+                // the ground below a platform has none of its light, nor has what is right beside it
+                if let Some(s) = station {
+                    for (k, d) in dots.iter_mut().enumerate() {
+                        let p = low + (vec2((k % wide) as f32, (k / wide) as f32) + 0.5) * DOT;
+                        if smr_game::lanterns::inside(&s.plot, p, 30.0) {
+                            *d = 0;
+                        }
+                    }
+                }
+                let middle = |p: &Plot| (p[0] + p[2]) * 0.5;
+                let feet: Vec<Vec3> = match station {
+                    Some(s) => vec![middle(&s.plot).extend(s.root.w_axis.z)],
+                    None => houses.get(k).into_iter().flatten().zip(plots).map(|(h, p)| middle(p).extend(h.1.w_axis.z)).collect(),
+                };
+                // (a station's own lamps have posts in its model)
+                let ours = station.map_or(0, |s| s.lamps.len());
+                let posts = lanterns[ours..].chunks(24).filter_map(smr_game::lanterns::posts).collect();
                 let seen = Dots { low, wide, high, bright };
                 (key, Town { lanterns, posts, ..Town::new(seen, &dots, &feet, world) })
             });
@@ -246,7 +280,7 @@ impl Streets {
             sheet.set_filter(FilterMode::Linear);
             (sheet, world.grid as f32 * smr_game::world::SPACING)
         });
-        let now = self.towns[k].as_ref().map(|t| (t.1.seen.low, t.1.seen.end()));
+        let now = self.towns.get(k).and_then(|t| t.as_ref()).map(|t| (t.1.seen.low, t.1.seen.end()));
         let Some((low, end)) = before.into_iter().chain(now).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else { return };
         let dot = *across / MAP as f32;
         let clip = |v: f32| (v.max(0.0) as usize).min(MAP);

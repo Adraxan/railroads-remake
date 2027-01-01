@@ -75,6 +75,19 @@ pub fn place(game: &smr_game::game::Game, name: &str) -> Option<[f32; 3]> {
         let [x, y, z] = if t.cars.is_empty() { t.pose(&game.net, t.dist).0 } else { t.car_xyz(&game.net, t.cars.len() / 2) };
         return Some([x, y, z + 80.0]);
     }
+    // `@Berlin`: the station there
+    if let Some(name) = name.strip_prefix('@') {
+        let p = on_land(game, name)?;
+        let far = |s: usize| {
+            let c = game.net.station_centre(s);
+            (c[0] - p[0]).hypot(c[1] - p[1])
+        };
+        let s = (0..game.net.stations.len()).filter(|&s| matches!(game.net.stations[s].serves, smr_game::network::Serves::City(_)));
+        let s = s.min_by(|&a, &b| far(a).total_cmp(&far(b)))?;
+        eprintln!("@{name}: {}, {} tracks", game.net.stations[s].def.name, game.net.station_tracks(s).len());
+        let c = game.net.station_centre(s);
+        return Some([c[0], c[1], smr_game::structures::surface(&game.world, [c[0], c[1]]).0]);
+    }
     let p = on_land(game, name)?;
     Some([p[0], p[1], smr_game::structures::surface(&game.world, p).0])
 }

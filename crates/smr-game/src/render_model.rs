@@ -618,6 +618,7 @@ flat varying float house;
 uniform mat4 mvp;
 uniform float mode;
 uniform float chosen;
+uniform vec3 cam;
 varying vec2 uv;
 varying vec4 col;
 varying vec3 hilight;
@@ -629,7 +630,8 @@ void main() {
     vec4 q = normalize(vec4(floor(i_turned.xy / 4096.0), mod(i_turned.xy, 4096.0)).xzyw / 2047.0 - 1.0);
     vec3 size = i_at.w * vec3(1.0, 1.0, i_turned.w);
     vec3 w = i_at.xyz + turned(q, size * place.xyz);
-    gl_Position = mvp * vec4(w, 1.0);
+    // (light lies over a model that may have been drawn in another way, a hair off this one)
+    gl_Position = mvp * vec4(mode > 1.5 ? w + normalize(-cam - w) * 1.5 : w, 1.0);
     uv = look.xy;
     // the inverse of its scale goes for the normals
     nrm = normalize(turned(q, facing(place.w) / size));
@@ -714,7 +716,12 @@ void main() {
         // a monument has no lamps on its walls, only the lanterns before it
         foot *= mix(0.45, 1.0, weights.x);
         lit *= weights.x;
-        foot = (foot + 0.3 * street.a * exp(-up / 260.0)) * (1.0 - 0.6 * abs(normalize(nrm).z));
+        float flat_ = abs(normalize(nrm).z);
+        // (the top of a platform, not a roof)
+        float deck = weights.z * step(0.9, normalize(nrm).z) * step(up, 40.0);
+        foot = (foot + 0.3 * street.a * exp(-up / 260.0)) * (1.0 - 0.6 * flat_ * (1.0 - deck)) + 0.55 * deck * before;
+        // what it stands on, where the ground falls away, is pale and has no lamp in front of it
+        foot *= mix(1.0, smoothstep(-6.0, 6.0, high), weights.z);
         vec3 wet = texture2D(tex0, uv).rgb * col.rgb * street.rgb * foot;
         // the glass is painted blue and only light can be added: leave that much blue out of it. And of
         // gaslight and bulbs some green, or their yellow turns to lemon on it
@@ -880,6 +887,8 @@ pub struct Instanced {
     sets: Vec<InstSet>,
     /// The city whose buildings are drawn as selected.
     pub chosen: Option<usize>,
+    /// These have platforms, which lie in the light of their lamps as the ground does.
+    pub platforms: bool,
     /// The view the buffers are filled for and the instances of each set in it.
     seen: std::cell::RefCell<Visibility>,
     /// Kept alive for the bindings.
@@ -955,7 +964,7 @@ impl ModelCache {
     fn panes(&mut self, assets: &Assets, name: &str) -> Option<(Texture2D, bool)> {
         if !self.panes.contains_key(name) {
             let mut levels = decode_texture(assets, name)?;
-            let any = crate::panes::number(&mut levels);
+            let any = crate::panes::number(name, &mut levels);
             self.panes.insert(name.to_string(), (crate::scene3d::upload_levels(&levels, true), any));
         }
         self.panes.get(name).cloned()
@@ -980,14 +989,16 @@ impl ModelCache {
             if g.instances.is_empty() {
                 continue;
             }
-            let Some(m) = self.parsed(assets, &g.nif) else { continue };
+            // `name|1`: as in [`Self::get`]
+            let (nif, plain) = g.nif.split_once('|').map_or((&g.nif[..], false), |(f, _)| (f, true));
+            let Some(m) = self.parsed(assets, nif) else { continue };
             let clutter = matches!(g.shading, InstShading::Clutter { .. });
             if clutter {
                 mode = 0.0;
             }
-            let windows = !clutter && self.has_windows(assets, &g.nif);
+            let windows = !clutter && self.has_windows(assets, nif);
             let mut prepared = Vec::new();
-            for p in &m.parts {
+            for p in m.parts.iter().filter(|p| !plain || !comes_later(&p.path)) {
                 let (slots, weights, maps) = match &g.shading {
                     InstShading::Clutter { textures: names, weights } => {
                         let slots: [Texture2D; 4] = std::array::from_fn(|k| {
@@ -1037,7 +1048,17 @@ impl ModelCache {
             Some(l) => l.clone(),
             None => self.instancing.insert(instancing()?).clone(),
         };
-        Some(Instanced { line, mode, draws, sets, chosen: None, seen: Default::default(), _textures: textures, _maps: all_maps })
+        Some(Instanced {
+            line,
+            mode,
+            draws,
+            sets,
+            chosen: None,
+            platforms: false,
+            seen: Default::default(),
+            _textures: textures,
+            _maps: all_maps,
+        })
     }
 }
 
@@ -1110,7 +1131,11 @@ impl Instanced {
                     mvp: view_proj,
                     sun: crate::light::direction(),
                     // (of its light the shader is told whether it has windows)
-                    weights: if pipeline == 3 { [f32::from(d.windows), before.map_or(0.0, |b| b.1), 0.0, 0.0] } else { d.weights },
+                    weights: if pipeline == 3 {
+                        [f32::from(d.windows), before.map_or(0.0, |b| b.1), f32::from(self.platforms), 0.0]
+                    } else {
+                        d.weights
+                    },
                     mode: if pipeline == 3 { 2.0 } else { self.mode },
                     cam: cam.to_array(),
                     solid,
