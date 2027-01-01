@@ -377,7 +377,7 @@ impl Chart {
         draw_rectangle(p.x - 1.0, p.y + p.h - 1.0, p.w + 1.0, 2.0, black);
         put("Years", p.x + p.w * 0.5 - 0.5, p.y + p.h + 29.0, TICK, Face::SansBold, BLACK, At::Mid);
         let half = (said("Price", TICK, Face::SansBold) * 0.5).round();
-        ui::say_up("Price", p.x - 13.0 - widest, (p.y + p.h * 0.5).round() + 3.0 + half, TICK, Face::SansBold, BLACK);
+        ui::say_up("Price", p.x - 13.0 - widest, (p.y + p.h * 0.5).round() + 3.0 + half, TICK, Face::SansBold, glass::ink(BLACK));
     }
 
     fn line(&self, points: impl Iterator<Item = (f32, f32)>, width: f32, color: Color) {
@@ -477,9 +477,9 @@ fn pie(p: Vec2, parts: &[(String, Color, u32)]) {
             let text = [format!("{} {}", s.0.0, s.0.2), format!("({:.1}%)", s.0.2 as f32 * 100.0 / all as f32)];
             let w = text.iter().map(|t| said(t, TICK, Face::Sans)).fold(0.0, f32::max) + 6.0;
             let x = if right { (at.x + 14.0).min(p.x + 318.0 - w) } else { (at.x - 14.0 - w).max(p.x + 2.0) };
-            draw_line(at.x, at.y, if right { x } else { x + w }, y + 14.0, 1.0, BLACK);
-            draw_rectangle(x, y, w, 28.0, Color::from_rgba(255, 255, 192, 255));
-            draw_rectangle_lines(x, y, w, 28.0, 2.0, BLACK);
+            draw_line(at.x, at.y, if right { x } else { x + w }, y + 14.0, 1.0, glass::ink(BLACK));
+            draw_rectangle(x, y, w, 28.0, glass::sign(Color::from_rgba(255, 255, 192, 255)));
+            draw_rectangle_lines(x, y, w, 28.0, 2.0, glass::ink(BLACK));
             for (k, t) in text.iter().enumerate() {
                 put(t, x + w * 0.5, y + 8.0 + k as f32 * 12.0, TICK, Face::Sans, BLACK, At::Mid);
             }
@@ -1481,7 +1481,7 @@ impl Reports {
         draw_rectangle(o.x, o.y, 500.0, 298.0, glass::paper(Color::from_rgba(204, 204, 204, 120)));
         c.axes(Color::from_rgba(204, 204, 204, 255), Color::from_rgba(160, 128, 64, 255), Color::from_rgba(170, 170, 170, 255), true);
         for v in [good.max_price, good.min_price] {
-            c.line([(0.0, v), (prices.len().max(1) as f32, v)].into_iter(), 1.0, BLACK);
+            c.line([(0.0, v), (prices.len().max(1) as f32, v)].into_iter(), 1.0, glass::ink(BLACK));
         }
         c.line(prices.iter().enumerate().map(|(k, &v)| (k as f32, v)), 2.0, Color::from_rgba(204, 0, 0, 255));
         put("Price", o.x + 250.0, o.y + 19.0, 29.0, Face::Sans, BLACK, At::Mid);

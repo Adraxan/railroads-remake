@@ -86,6 +86,11 @@ pub fn paper(c: Color) -> Color {
     })
 }
 
+/// A small sign that lies on a picture.
+pub fn sign(c: Color) -> Color {
+    NIGHT.get().map_or(c, |_| Color::new(0.11, 0.108, 0.1, 1.0))
+}
+
 /// Letters: the dark ones light, a little less so at night.
 pub fn ink(c: Color) -> Color {
     let Some(night) = NIGHT.get() else { return c };
