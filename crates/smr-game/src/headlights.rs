@@ -11,7 +11,7 @@ use smr_game::world::World;
 pub struct Lamp {
     pub at: Vec3,
     pub kind: crate::period::Lamps,
-    /// Where each of them is, and its size.
+    /// Where the glass of each of them is, and its radius.
     pub each: Vec<(Vec3, f32)>,
     pub ahead: Vec3,
     pub long: f32,
@@ -46,6 +46,9 @@ void main() {
 }
 "#;
 
+/// How many times wider than its glass the glow of a lamp is.
+const WIDE: f32 = 16.0;
+
 /// `uv`: from the middle to the edge of a glow; or across the light on the ground (-1 to 1) and along it.
 const FS: &str = r#"
 in vec2 uv;
@@ -57,17 +60,27 @@ void main() {
     float k;
     if (ground > 1.5) {
         // what falls out of a window: it spreads and fades, and its edges get softer
-        k = (1.0 - smoothstep(0.7 - 0.6 * uv.y, 1.0, abs(uv.x))) * smoothstep(0.0, 0.12, uv.y) * pow(1.0 - uv.y, 1.2);
+        k = (1.0 - smoothstep(0.55 - 0.5 * uv.y, 1.0, abs(uv.x))) * smoothstep(0.0, 0.12, uv.y) * pow(1.0 - uv.y, 1.2);
     } else if (ground > 0.5) {
         float side = 1.0 - smoothstep(0.1, 1.0, abs(uv.x));
         k = side * smoothstep(0.0, 0.14, uv.y) * pow(1.0 - uv.y, 1.4);
+    } else if (ground < -0.5) {
+        // a lamp by itself: the glass, white with light, and its glare (as Kevin Hallmark draws them)
+        float r = length(uv) * 16.0;
+        float edge = max(1.0 - r / 16.0, 0.0);
+        float glass = 1.0 - smoothstep(0.75, 1.15, r);
+        k = glass + edge * edge * (0.9 / (1.0 + 0.4 * r * r) + 0.1);
+        // (a flame is yellow right to its middle, a strong bulb blinds)
+        frag = vec4(mix(col.rgb, vec3(1.0), 0.8 * col.b * glass) * col.a * k, 1.0);
+        return;
     } else {
         float r = min(length(uv), 1.0);
         k = 0.6 * pow(1.0 - r, 3.0) + smoothstep(0.2, 0.03, r);
     }
     vec3 light = col.rgb * col.a * k;
     // (it multiplies ground that the moon has made blue, and is to be seen in its own colour)
-    if (ground > 0.5) light *= vec3(1.3, 0.94, 0.56);
+    if (ground > 1.5) light *= vec3(1.3, 0.94, 0.56);
+    else if (ground > 0.5) light *= vec3(1.2, 1.03, 0.6);
     // (the light of windows is laid on twice, that of lamps three times)
     frag = vec4(ground > 0.5 ? through(light, at, ground > 1.5 ? 2.0 : 3.0) : light, 1.0);
 }
@@ -211,18 +224,39 @@ impl Headlights {
                 draw_mesh(&pool);
             }
         }
-        self.glow.set_uniform("ground", 0.0f32);
+        let each = seen.iter().flat_map(|l| l.each.iter().map(move |&(at, r)| (at, r, Some(l.ahead), light(l, l.kind.glow))));
+        self.glows(each, camera.position);
+    }
+
+    /// The red lamps over the blocks at the ends of tracks.
+    pub fn draw_ends(&self, ends: impl Iterator<Item = Vec3>, camera: &Camera3D, strength: f32) {
+        let frustum = smr_game::frustum::Frustum::new(camera.matrix());
+        let red = Color::new(1.0, 0.1, 0.04, 0.85 * strength);
+        self.glows(ends.filter(|&at| frustum.sees_sphere(at, 80.0)).map(|at| (at, 3.4, None, red)), camera.position);
+    }
+
+    /// Lamps as the eye sees them: where each is, the radius of its glass, where it shines to (or all around) and
+    /// its light. What is before one hides it.
+    fn glows(&self, lamps: impl Iterator<Item = (Vec3, f32, Option<Vec3>, Color)>, eye: Vec3) {
+        self.glow.set_uniform("ground", -1.0f32);
         gl_use_material(&self.glow);
-        for (l, &(at, size)) in seen.iter().flat_map(|l| l.each.iter().map(move |e| (l, e))) {
-            // seen from behind, the engine is in the way
-            let to = (camera.position - at).normalize_or_zero();
-            let facing = (to.dot(l.ahead) * 0.5 + 0.6).clamp(0.12, 1.0);
-            let right = to.cross(Vec3::Z).normalize_or_zero();
+        for (at, radius, ahead, color) in lamps {
+            let far = eye.distance(at).max(1.0);
+            let to = (eye - at) / far;
+            // from behind nothing is seen of it, from the side little
+            let faces = ahead.map_or(0.85, |a| ((a.dot(to) + 0.12) / 1.12).clamp(0.0, 1.0).powf(0.7));
+            if faces <= 0.0 {
+                continue;
+            }
+            let right = to.cross(Vec3::Z).normalize_or(Vec3::X);
             let up = right.cross(to);
-            let r = l.long * 0.3 * size;
-            let corner = |x: f32, y: f32| {
-                Vertex::new2(at + to * l.long * 0.04 + (right * x + up * y) * r, vec2(x, y), light(l, facing * l.kind.glow))
-            };
+            // from afar it is a spark still
+            let wide = WIDE * radius.max(far * 0.0011);
+            // nearer to the eye and as much smaller, or its glare would be cut off where it meets the engine
+            let nearer = (wide * 0.6).min(45.0).min(far * 0.5);
+            let size = wide * (1.0 - nearer / far);
+            let color = Color { a: color.a * faces, ..color };
+            let corner = |x: f32, y: f32| Vertex::new2(at + to * nearer + (right * x + up * y) * size, vec2(x, y), color);
             draw_mesh(&Mesh {
                 vertices: vec![corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)],
                 indices: vec![0, 1, 2, 0, 2, 3],

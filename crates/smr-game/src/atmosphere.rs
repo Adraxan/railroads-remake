@@ -117,7 +117,7 @@ impl Sky {
                 // what is left of the red goes into the alpha, what green and blue keep beyond it into the colour
                 let left = |r: f32, g: f32, b: f32| Color::new(0.0, (g - r) * n, (b - r) * n, 1.0 - (1.0 - r) * n);
                 gl_use_material(dim);
-                gradient(left(0.27, 0.32, 0.44), left(0.32, 0.37, 0.48));
+                gradient(left(0.24, 0.31, 0.45), left(0.29, 0.36, 0.49));
                 gl_use_default_material();
                 gradient(Color::new(0.03, 0.07, 0.2, 0.10 * n), Color::new(0.03, 0.07, 0.18, 0.06 * n));
             } else {

@@ -1,7 +1,7 @@
 #version 150
 uniform sampler2D Texture, Depth, Clouds, Shade;
 uniform mat4 back, last, shade;
-uniform vec4 eye, sun, effects, viewport, warm, cool;
+uniform vec4 eye, sun, effects, viewport, warm, cool, moon;
 out vec4 frag;
 
 vec3 sampleAt(vec2 uv) {
@@ -9,6 +9,9 @@ vec3 sampleAt(vec2 uv) {
 }
 
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+// The moon is too weak for the eye to see colours by. What shines comes over this later and keeps its own.
+vec3 moonlit(vec3 c) { return mix(c, vec3(luma(c)), 0.45*moon.x); }
 
 // FXAA: estimate edge direction from the diagonal luminance gradient,
 // then limit the filter footprint to the neighbourhood's contrast range.
@@ -66,7 +69,7 @@ void main() {
     vec3 color = sampleAt(uv);
     if (effects.w>0.5) color = smoothEdge(uv,color);
     if (sun.w == 0.0 && warm.w == 0.0 && all(equal(effects.xyz,vec3(0.0)))) {
-        frag = vec4(color,1.0);
+        frag = vec4(moonlit(color),1.0);
         return;
     }
     float z = texture(Depth,uv).r;
@@ -127,5 +130,5 @@ void main() {
         }
         color = mix(0.44*haze,color,transmission) + vec3(0.66,0.56,0.41)*(1.0+forward)*directLight;
     }
-    frag = vec4(color,1.0);
+    frag = vec4(moonlit(color),1.0);
 }

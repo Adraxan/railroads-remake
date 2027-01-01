@@ -686,7 +686,8 @@ void main() {
         e.a = texelFetch(EnvMask, ivec2(fract(uv) * vec2(textureSize(EnvMask, level))), level).a;
         // walls that repeat a picture, and the sides of a house, have other windows lit each
         vec2 again = floor(uv);
-        vec3 faces = floor(normalize(nrm) * 1.5 + 0.5);
+        // (1.4: with 1.5 a wall along the map would be on the edge between two numbers, dot by dot)
+        vec3 faces = floor(normalize(nrm) * 1.4 + 0.5);
         float own = fract(e.a * 7.31 + house + dot(again, vec2(0.37, 0.61)) + dot(faces, vec3(0.23, 0.41, 0.0)));
         float lit = step(0.1, e.a) * smoothstep(0.0, 0.02, night * glim.a - own);
         // The light comes from within: bars and frame stand dark before it, the middle of the room is
@@ -719,12 +720,17 @@ void main() {
         float flat_ = abs(normalize(nrm).z);
         // (the top of a platform, not a roof)
         float deck = weights.z * step(0.9, normalize(nrm).z) * step(up, 40.0);
-        foot = (foot + 0.3 * street.a * exp(-up / 260.0)) * (1.0 - 0.6 * flat_ * (1.0 - deck)) + 0.55 * deck * before;
+        foot = (foot + 0.2 * street.a * exp(-up / 130.0)) * (1.0 - 0.6 * flat_ * (1.0 - deck)) + 0.55 * deck * before;
         // what it stands on, where the ground falls away, is pale and has no lamp in front of it
         foot *= mix(1.0, smoothstep(-6.0, 6.0, high), weights.z);
+        // in the corner between street and wall there is less light than on either
+        foot *= mix(0.3, 1.0, smoothstep(0.0, 24.0, up));
         // and the side of a platform is below its lamps
         foot *= 1.0 - 0.6 * weights.z * (1.0 - flat_) * (1.0 - smoothstep(24.0, 30.0, high));
-        vec3 wet = texture2D(tex0, uv).rgb * col.rgb * street.rgb * foot;
+        // (pale stone would glow by itself)
+        vec3 stone = texture2D(tex0, uv).rgb * col.rgb;
+        stone *= 1.0 - 0.45 * smoothstep(0.5, 0.95, dot(stone, vec3(0.3, 0.59, 0.11)));
+        vec3 wet = stone * street.rgb * foot;
         // the glass is painted blue and only light can be added: leave that much blue out of it. And of
         // gaslight and bulbs some green, or their yellow turns to lemon on it
         float lemon = smoothstep(0.52, 0.72, c.g / max(c.r, 0.01)) * (1.0 - 0.5 * smoothstep(0.84, 0.96, c.g / max(c.r, 0.01)));

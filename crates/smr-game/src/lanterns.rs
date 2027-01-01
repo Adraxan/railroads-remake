@@ -14,8 +14,8 @@ const KERB: f32 = 7.5;
 const APART: f32 = 105.0;
 const MOST: usize = 110;
 /// How high their light is, and all of one.
-const LIGHT: f32 = 31.0;
-const TOP: f32 = 39.0;
+const LIGHT: f32 = 37.0;
+const TOP: f32 = 45.0;
 
 /// Where the lanterns of a town stand: before the long sides of its monuments, and along the
 /// pavements of its streets, the more the larger the `share` of lit places is. `others`: houses of the towns
@@ -32,7 +32,9 @@ pub fn places(plots: &[Plot], others: &[Plot], monuments: &[usize], share: f32, 
             // the same ones every time, also when the town has grown
             let seed = seed(plot, k);
             let [some, along] = [seed >> 22, (seed >> 12) & 1023].map(|v| v as f32 / 1023.0);
-            let p = plot[k].lerp(plot[(k + 1) % 4], 0.15 + 0.7 * along) + away(plot, k) * KERB;
+            // towards the corners: in the middle is the door
+            let along = if along < 0.5 { 0.06 + 0.5 * along } else { 0.44 + 0.5 * along };
+            let p = plot[k].lerp(plot[(k + 1) % 4], along) + away(plot, k) * KERB;
             if some < share && all.len() < MOST && all.iter().all(|q| q.distance(p) > APART) && free(&p) {
                 all.push(p);
             }
@@ -74,7 +76,19 @@ pub fn inside(plot: &Plot, p: Vec2, near: f32) -> bool {
 }
 
 /// Those on a platform are so much higher, above the heads of a crowd and its doors.
-pub const TALLER: f32 = 20.0;
+pub const TALLER: f32 = 14.0;
+
+/// Half the width of the glass below and above.
+const GLASS_HALF: [f32; 2] = [2.2, 3.7];
+
+/// The four panes of a lantern whose light is there, each from corner to corner, a little before the glass.
+pub fn panes(light: Vec3) -> [[Vec3; 4]; 4] {
+    std::array::from_fn(|side| {
+        let turn = |s: usize| Vec2::from_angle(std::f32::consts::FRAC_PI_2 * (s as f32 + 0.5)) * std::f32::consts::SQRT_2;
+        let corner = |s: usize, k: usize| light + (turn(s) * (GLASS_HALF[k] + 0.15)).extend([33.0, 41.0][k] - LIGHT);
+        [corner(side, 0), corner(side + 1, 0), corner(side + 1, 1), corner(side, 1)]
+    })
+}
 
 /// Where the light of a lantern is.
 pub fn light(foot: Vec3) -> Vec3 {
@@ -86,7 +100,7 @@ pub fn posts(feet: &[Vec3], taller: f32) -> Option<Mesh> {
     const IRON: [f32; 3] = [0.10, 0.115, 0.105];
     const GLASS: [f32; 3] = [0.56, 0.57, 0.52];
     // the half width at a height, up to the next one, and what that piece is of
-    let rings = [(0.0, 2.6), (4.0, 2.2), (5.0, 1.0), (26.0, 0.8), (27.0, 2.2), (35.0, 3.7), (35.0, 4.3), (TOP, 0.3)];
+    let rings = [(0.0, 2.6), (4.0, 2.2), (5.0, 1.0), (32.0, 0.8), (33.0, GLASS_HALF[0]), (41.0, GLASS_HALF[1]), (41.0, 4.3), (TOP, 0.3)];
     let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
     for foot in feet {
         for (k, pair) in rings.windows(2).enumerate() {

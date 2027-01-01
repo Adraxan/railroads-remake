@@ -19,23 +19,31 @@ pub struct Lamps {
 /// An engine is given better lamps in time: it has those that were new so many years ago at least.
 const KEPT: i32 = 20;
 
-pub fn lamps(built: i32, now: i32, europe: bool) -> Lamps {
+///
+/// Colours as the eye that is used to the night sees them: oil burns at about 2000 kelvin, the first bulbs
+/// at 2400, arc light between its coals at 3800, sealed beams at 3000 and very bright.
+pub fn lamps(built: i32, now: i32, region: Region) -> Lamps {
     const BEAM: &[(f32, f32, f32)] = &[(-0.55, 0.24, 0.5), (0.55, 0.24, 0.5)];
     const THREE: &[(f32, f32, f32)] = &[(-0.55, 0.24, 0.6), (0.55, 0.24, 0.6), (0.0, 0.72, 0.6)];
     const LANTERN: &[(f32, f32, f32)] = &[(0.0, 0.3, 0.4)];
     const ONE: &[(f32, f32, f32)] = &[(0.0, 0.7, 0.9)];
-    let (oil, electric, sealed) = ([1.0, 0.71, 0.38], [1.0, 0.84, 0.6], [1.0, 0.93, 0.8]);
+    let (oil, bulb, arc, sealed) = ([1.0, 0.66, 0.3], [1.0, 0.79, 0.48], [1.0, 0.9, 0.74], [1.0, 0.9, 0.7]);
+    let europe = !region.american();
     let year = built.max(now - KEPT);
     let (color, glow, beam, reach, at) = match (year, europe) {
+        // in Britain lamps told what kind of train it was, as long as there was steam, and lit nothing
+        (1840..1968, true) if region == Region::Britain => (oil, 0.9, 0.24, 1.3, BEAM),
         (..1840, _) => (oil, 0.75, 0.26, 1.2, LANTERN),
         // signals to be seen by, that hardly light the track
-        (..1920, true) => (oil, 1.0, 0.44, 2.0, BEAM),
-        (..1957, true) => (electric, 1.0, 0.55, 2.4, BEAM),
-        (_, true) => (sealed, 1.0, 0.75, 3.4, THREE),
+        (..1920, true) => (oil, 1.0, 0.54, 2.2, BEAM),
+        (..1957, true) => (bulb, 1.0, 0.8, 3.0, BEAM),
+        (_, true) => (sealed, 1.0, 0.95, 3.8, THREE),
         // one large lamp with a mirror, to see by
-        (..1905, false) => (oil, 1.0, 0.55, 2.4, ONE),
-        (..1935, false) => (electric, 1.0, 0.7, 3.4, ONE),
-        (_, false) => (sealed, 1.0, 0.85, 4.2, ONE),
+        (..1900, false) => (oil, 1.0, 0.66, 2.6, ONE),
+        (..1917, false) => (arc, 1.0, 0.85, 3.6, ONE),
+        // the law: a man has to be seen from 800 feet
+        (..1940, false) => (bulb, 1.0, 0.88, 3.8, ONE),
+        (_, false) => (sealed, 1.0, 1.0, 4.4, ONE),
     };
     Lamps { color, glow, beam, reach, at }
 }
@@ -91,11 +99,11 @@ pub struct Streets {
 pub fn streets(year: i32, houses: usize) -> Streets {
     const YEARS: [(i32, [f32; 6]); 6] = [
         (1828, [0.2, 0.1, 0.035, 0.1, 60.0, 0.05]),
-        (1850, [0.26, 0.145, 0.055, 0.22, 72.0, 0.15]),
-        (1880, [0.33, 0.2, 0.085, 0.36, 85.0, 0.4]),
-        (1910, [0.36, 0.23, 0.105, 0.5, 95.0, 0.62]),
-        (1935, [0.37, 0.25, 0.122, 0.6, 98.0, 0.82]),
-        (1970, [0.38, 0.265, 0.138, 0.7, 100.0, 1.0]),
+        (1850, [0.23, 0.125, 0.044, 0.22, 66.0, 0.15]),
+        (1880, [0.26, 0.15, 0.058, 0.36, 72.0, 0.4]),
+        (1910, [0.29, 0.178, 0.076, 0.5, 82.0, 0.62]),
+        (1935, [0.33, 0.206, 0.088, 0.6, 92.0, 0.82]),
+        (1970, [0.36, 0.24, 0.115, 0.7, 100.0, 1.0]),
     ];
     // a village is some years behind a city
     let year = year - (20.0 * (1.0 - houses as f32 / 40.0).clamp(0.0, 1.0)) as i32;
@@ -127,6 +135,11 @@ pub enum Region {
 }
 
 impl Region {
+    pub fn american(self) -> bool {
+        use Region::*;
+        matches!(self, Northeast | Midwest | Northwest | Southwest | America)
+    }
+
     /// By what the game calls most of the towns, so other maps with them are right too.
     pub fn of(world: &smr_game::world::World) -> Self {
         Self::by(world.cities.iter().map(|c| c.tag.as_str()), world.europe)
@@ -327,13 +340,13 @@ mod tests {
 
     #[test]
     fn light_gets_better_with_the_years() {
-        for europe in [true, false] {
-            let beams: Vec<f32> = [1830, 1869, 1930, 1960].map(|y| lamps(y, y, europe).beam).to_vec();
+        for region in [Region::Germany, Region::Britain, Region::Midwest] {
+            let beams: Vec<f32> = [1830, 1869, 1930, 1975].map(|y| lamps(y, y, region).beam).to_vec();
             assert!(beams.is_sorted(), "{beams:?}");
         }
         // an old engine still running gets new lamps
-        assert_eq!(lamps(1852, 1980, true), lamps(1960, 1960, true));
-        assert_eq!(lamps(1957, 1957, true).at.len(), 3);
+        assert_eq!(lamps(1852, 1980, Region::France), lamps(1960, 1960, Region::France));
+        assert_eq!(lamps(1957, 1957, Region::Germany).at.len(), 3);
         let share: Vec<f32> = [1700, 1830, 1869, 1885, 1950, 2100].map(|y| windows(y)[0][3]).to_vec();
         assert!(share.is_sorted(), "{share:?}");
     }

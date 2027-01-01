@@ -36,6 +36,7 @@ fn material() -> anyhow::Result<Paint> {
     let uniforms = [
         ("back", Mat4),
         ("last", Mat4),
+        ("moon", Float4),
         ("shade", Mat4),
         ("eye", Float4),
         ("sun", Float4),
@@ -131,13 +132,15 @@ impl Lens {
         time: f32,
         dt: f32,
         low: Option<LowSun>,
+        // how much of the night it is: the moon leaves little colour
+        night: f32,
     ) -> bool {
         let (w, h) = screen::pixels();
         // another size of the window is another try
         if std::mem::replace(&mut self.size, (w, h)) != (w, h) && self.missed > 0 {
             (self.failed, self.missed) = (false, 0);
         }
-        if !(enabled(o) || low.is_some()) || self.failed || w == 0 || h == 0 {
+        if !(enabled(o) || low.is_some() || night > 0.0) || self.failed || w == 0 || h == 0 {
             self.scene = None;
             self.previous = None;
             return false;
@@ -145,7 +148,7 @@ impl Lens {
         let matrix = camera.matrix();
         let last = self.previous_matrix(matrix, (w, h));
         let depth = low.is_some() || needs_depth(o, last != matrix);
-        if !depth && !o.fxaa {
+        if !depth && !o.fxaa && night <= 0.0 {
             return false;
         }
         if self.shader.is_none() {
@@ -188,6 +191,7 @@ impl Lens {
         shader.set_uniform("viewport", vec4(1. / w as f32, 1. / h as f32, drift.x, drift.y));
         let (warm, cool) = low.as_ref().map_or(([0.0; 4], [0.0; 4]), |l| (l.warm, l.cool));
         shader.set_uniform("warm", warm);
+        shader.set_uniform("moon", vec4(night, 0., 0., 0.));
         shader.set_uniform("cool", cool);
         shader.set_uniform("shade", low.as_ref().map_or(Mat4::IDENTITY, |l| l.shadows.1));
         shader.set_texture("Shade", low.as_ref().map_or(clouds, |l| l.shadows.0).clone());

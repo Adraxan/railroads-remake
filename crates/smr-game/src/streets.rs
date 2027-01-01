@@ -370,8 +370,10 @@ impl Streets {
             let vertices = vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
             draw_mesh(&Mesh { vertices, indices: vec![0, 1, 2, 0, 2, 3], texture: None });
         }
-        // the lanterns themselves: a flame, and a little glow around it
+        // The lanterns themselves: panes with light behind them, and a little glow around. The roof of each is before
+        // both for who looks down on it. From afar it would leave nothing to see, so there they come before it.
         gl_use_material(&self.lamp);
+        let mut mesh = Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None };
         for foot in self.towns.iter().flatten().flat_map(|t| &t.1.lanterns).filter(|f| frustum.sees_sphere(**f, 80.0)) {
             let at = smr_game::lanterns::light(*foot);
             let to = camera.position - at;
@@ -379,16 +381,36 @@ impl Streets {
             let to = to.normalize_or(Vec3::Z);
             let side = Vec3::Z.cross(to).normalize_or(Vec3::X);
             let up = to.cross(side);
-            for (size, strong) in
-                [((far * 0.0017).max(5.5), 0.55 + 0.45 * from_afar(far)), ((far * 0.0035).max(24.0), 0.2 * from_afar(far))]
-            {
-                let [r, g, b] = light.color.map(|c| (c / most).powf(0.6) * strong * strength);
-                let corner = |x: f32, y: f32| {
-                    Vertex::new2(at + to * 6.0 + (side * x + up * y) * size, vec2(x, y) * 0.5 + 0.5, Color::new(r, g, b, 1.0))
-                };
-                let vertices = vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
-                draw_mesh(&Mesh { vertices, indices: vec![0, 1, 2, 0, 2, 3], texture: None });
+            let afar = ((far - 1800.0) / 2200.0).clamp(0.0, 1.0);
+            let color = |strong: f32| {
+                let [r, g, b] = light.color.map(|c| (c / most).powf(0.8) * strong * strength);
+                Color::new(r, g, b, 1.0)
+            };
+            let mut four = |corners: [(Vec3, Vec2); 4], c: Color| {
+                let first = mesh.vertices.len() as u16;
+                mesh.vertices.extend(corners.map(|(p, uv)| Vertex::new2(p, uv, c)));
+                mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+            };
+            if afar < 1.0 {
+                smr_game::lanterns::panes(at).into_iter().for_each(|p| four(p.map(|p| (p, Vec2::splat(0.5))), color(0.8 * (1.0 - afar))));
             }
+            for (size, strong) in
+                [((far * 0.0017).max(5.5), afar * (0.55 + 0.45 * from_afar(far))), ((far * 0.0035).max(24.0), 0.2 * from_afar(far))]
+            {
+                let corner = |x: f32, y: f32| (at + to * 6.0 * afar + (side * x + up * y) * size, vec2(x, y) * 0.5 + 0.5);
+                if strong > 0.0 {
+                    four([corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], color(strong));
+                }
+            }
+            // (one drawing takes 5000 indices)
+            if mesh.indices.len() > 4900 {
+                draw_mesh(&mesh);
+                mesh.vertices.clear();
+                mesh.indices.clear();
+            }
+        }
+        if !mesh.indices.is_empty() {
+            draw_mesh(&mesh);
         }
         gl_use_default_material();
     }

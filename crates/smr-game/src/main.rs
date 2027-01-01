@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod atmosphere;
+mod engine_lamps;
 mod finder;
 mod glass;
 mod headless;
@@ -3919,7 +3920,16 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         smr_game::light::set_direction(smr_game::light::SUN);
         let low =
             atmosphere.low_sun(&opts).map(|[warm, cool]| optics::LowSun { warm, cool, shadows: (shadows.texture(), shadows.matrix()) });
-        let lit = optics.draw(&opts, &camera, sun, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt, low);
+        let lit = optics.draw(
+            &opts,
+            &camera,
+            sun,
+            if opts.no_clouds { &clear_sky } else { &clouds.picture },
+            clouds_at,
+            dt,
+            low,
+            atmosphere.night(),
+        );
         atmosphere.draw(&opts, lit);
         // lights go over the dark of the night, behind whatever stands before them
         if opts.lamps && atmosphere.night() > 0.0 {
@@ -3961,6 +3971,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                         h.draw_cars(m.lit_cars(matrix), (&game.world, &beds), &camera, cars, burns);
                         let lenses: Vec<_> = m.signals(&small).flat_map(|(_, at, lights)| headlights::Lens::of(at, lights)).collect();
                         h.draw_signals(&lenses, &camera, signals);
+                        h.draw_ends(m.end_lamps(&game), &camera, signals);
                     }
                 }
             });
@@ -5671,6 +5682,17 @@ impl Models {
     }
 
     /// Their lenses at night: a flame behind coloured glass.
+    /// Where the lamps over the blocks at the ends of tracks are: at stations only, a siding in the fields has none.
+    fn end_lamps<'a>(&'a self, game: &'a Game) -> impl Iterator<Item = Vec3> + 'a {
+        let pieces = |s: &'a smr_game::network::Station| std::iter::once(s.piece).chain(s.extra.iter().copied());
+        let near = move |at: Vec3| {
+            let of = game.net.stations.iter().flat_map(pieces);
+            of.filter_map(|p| game.net.pieces.get(p)).any(|p| v3(p.curve.point(0.5)).distance(at) < 0.5 * p.curve.length as f32 + 500.0)
+        };
+        let built = self.stops.iter().filter(move |s| s.0 != usize::MAX && near(s.1));
+        built.map(|&(_, at, h)| standing(at, h).transform_point3(vec3(-21.6, 0.0, 84.0)))
+    }
+
     fn draw_signals(&self, view_proj: Mat4, small: &[(String, Mat4)], light: f32) {
         let f = smr_game::frustum::Frustum::new(view_proj);
         let seen = self.signals(small).filter(|s| f.sees_sphere(s.1.w_axis.truncate(), 900.0));
@@ -5783,7 +5805,7 @@ impl Models {
                     lamp: 1.0,
                 });
             }
-            let kind = period::lamps(t.engine.year, game.calendar.year as i32, game.world.europe);
+            let kind = period::lamps(t.engine.year, game.calendar.year as i32, period::Region::of(&game.world));
             let (wide, high) = (anim.gpu.max.x, anim.gpu.max.z * headlights::raised(&t.engine.name));
             let spot = |aside: f32, up: f32| place.transform_point3(vec3(wide * aside, em.couplings.front, high * up));
             let ahead = place.transform_vector3(Vec3::Y).normalize_or_zero();
@@ -5798,7 +5820,11 @@ impl Models {
             self.lamps.push(headlights::Lamp {
                 lit,
                 at: spot(0.0, 0.4),
-                each: kind.at.iter().map(|&(aside, up, size)| (spot(aside, up), size)).collect(),
+                // (an engine of a mod has them where they usually are)
+                each: match engine_lamps::of(&t.engine.kfm) {
+                    [] => kind.at.iter().map(|&(aside, up, size)| (spot(aside, up), 3.4 * size * ENGINE_SCALE)).collect(),
+                    known => known.iter().map(|&[x, y, z, r]| (place.transform_point3(vec3(x, y, z)), r * ENGINE_SCALE)).collect(),
+                },
                 kind,
                 ahead,
                 long: (em.couplings.length() * ENGINE_SCALE).max(1.0),
