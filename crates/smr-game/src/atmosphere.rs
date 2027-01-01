@@ -54,9 +54,11 @@ impl Sky {
         let altitude = (phase * TAU).cos();
         self.night = (0.33 - altitude * 1.6).clamp(0.0, 1.0);
         self.gold = (1.0 - altitude.abs() * 2.2).max(0.0).powi(2);
-        // A stable shadow atlas between solar steps. Keep the moon high
-        // enough that the shadow camera never grazes the ground.
-        let step = (phase * 180.0).round() * TAU / 180.0;
+        // So small a step that the shadows glide: 180 a day made them jump once a second in the
+        // shortest one. All of them anew each time takes 2 ms with a large railroad. Keep the moon
+        // high enough that the shadow camera never grazes the ground.
+        const STEPS: f32 = 7200.0;
+        let step = (phase * STEPS).round() * TAU / STEPS;
         if !o.lighting || step == 0.0 {
             return SUN;
         }
