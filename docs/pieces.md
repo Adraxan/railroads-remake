@@ -98,6 +98,18 @@ colour it has depends on the year and the region.
 - **Commits:** `8adf78c`, `3d943ca`, `f390490`, `651a3d0`, `0363e8b`, `e74b734`, `d4ae49e`, `083bb87`, `004cce5`, `cf0476d`, `dbf23d9`,
   `331b4ef`, `9754af8`, `cb319cb`, `3ae28d0`, `9a7aa21`, `51b14be`, `577e880`, `666b75f`, `eb4bffe`, `4c88f1b`, `ce0fc11`
 
+### Light from the car windows on the track
+
+**In short:** each lit window of a passenger or mail car throws its own patch of light onto the ground and the rails beside the train.
+
+- **Where the windows are:** `meshes.rs`, `Pane`. The places are read from the model of each car.
+- **Which cars are lit:** `main.rs`, `lit_cars`. An empty car stays dark.
+- **The light on the ground:** `headlights.rs`, `draw_cars`. It lies on the beds of the tracks beside the train, not under them (`Beds`).
+- **Color by year:** `period.rs`, `cars` (oil, gas, electric) and `burns` (how much a lamp flickers).
+- **Commits:** `3d2fb39` (the patches), `e74b734`, `dbf23d9`, `577e880`
+- **With the lights in gluchy1's `next`:** not tried yet. Those draw one soft light along both sides of a car (`Lit::Car` in `lamps.rs`). The patches
+  would take its place.
+
 **Credit:** the positions of the headlights and the look of a lamp are by Kevin Hallmark. If you take over commit `eb4bffe`, please add this
 line at the end of the commit message, so that GitHub lists Kevin as co-author:
 
