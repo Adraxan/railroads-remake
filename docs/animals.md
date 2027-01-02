@@ -57,6 +57,7 @@ Sources: [USGS on wolves](https://www.usgs.gov/publications/extermination-and-re
 ## Known limits
 
 - Wolves and bears are silent: the game has no sounds of them.
+- Far from the camera (14,000 units and more) the animals stand still. Still farther out they shrink away one by one, where they are about a dot large.
 - Cattle and sheep do not walk: the game has no such movement for them.
 - There are no birds, deer, horses or bison yet: the game has no models for them.
 - Start the game with `SMR_ANIMALS=1` to print the place of every animal to the log.
